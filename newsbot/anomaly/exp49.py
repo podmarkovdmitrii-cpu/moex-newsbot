@@ -107,7 +107,8 @@ def port(trades, CL, days, v3, k, cap=1.5, hard=False, rate=None, spread=0.0):
     ny = (idx[-1] - idx[0]).days / 365.25
     return s, dict(taken=taken, skipped=skipped, cut=cut, load_mean=float(L.mean()), load_max=float(L.max()),
                    d100=float((L > 1.0).mean()), d150=float((L > 1.5 + 1e-6).mean()), fee_y=float(fee / ny), e_mean=float(G.mean()), e_max=float(G.max()), e100=float((G > 1.0).mean()),
-                   trimmed=float(np.mean(np.array(trim) < 0.999)))
+                   trimmed=float(np.mean(np.array(trim) < 0.999)),
+                   trim_days=[(days[j], float(f)) for j, f in enumerate(trim) if f < 0.999])
 
 
 def v3_diag(V, name):
