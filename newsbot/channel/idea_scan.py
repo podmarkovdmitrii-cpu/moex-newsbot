@@ -128,6 +128,7 @@ PER_TICKER_SINCE = os.environ.get("PER_TICKER_SINCE", "2026-11-25")   # ауди
 AUDIT47_SINCE = os.environ.get("AUDIT47_SINCE", "2026-11-28")   # аудит №47: просадка −20% — сигнал без автостопа; лимит S1 — по минимуму цены; дата = день загрузки кода на GitHub
 V3_HARD_CAP = os.environ.get("V3_HARD_CAP", "1") != "0"   # №48–50: общий потолок 150% жёсткий и для входов v3 (новая позиция v3 урезается до остатка)
 V3CAP_SINCE = os.environ.get("V3CAP_SINCE", "2026-11-29")
+V3DUP_SINCE = os.environ.get("V3DUP_SINCE", "2026-11-30")   # аудит P1-3б: с этой даты v3 не берёт бумагу, по которой есть позиция или лимит S1 сборной (одна позиция на бумагу в обе стороны)
 RULE_EXTRA = []   # будущие смены правил: ("ГГГГ-ММ-ДД", "ключ", "значение") — добавлять сюда, не переписывая прошлые
 
 
@@ -136,7 +137,8 @@ def rule_table():
     return [("", "sizing", "initial"), ("", "per_ticker", "any"), ("", "ks_dd", "halt"), ("", "s1_fill", "snapshot"),
             (SIZING_SINCE, "sizing", "current"), (PER_TICKER_SINCE, "per_ticker", "one"),
             (AUDIT47_SINCE, "ks_dd", "alert"), (AUDIT47_SINCE, "s1_fill", "low"),
-            ("", "v3_cap", "soft"), (V3CAP_SINCE, "v3_cap", "hard" if V3_HARD_CAP else "soft")] + list(RULE_EXTRA)
+            ("", "v3_cap", "soft"), (V3CAP_SINCE, "v3_cap", "hard" if V3_HARD_CAP else "soft"),
+            ("", "v3_dup", "allow"), (V3DUP_SINCE, "v3_dup", "block")] + list(RULE_EXTRA)
 
 
 def rules_at(day):
@@ -1403,7 +1405,8 @@ def _v3_open_line(PW, o):
     return (f"• v3 {html.escape(PW.tlabel(o['t']))} ({side}, {V3_MODS.get(o.get('fam'), o.get('fam') or '').split(' — ')[0]}): вход {_fmt(float(o['entry']))} ({o.get('d0')}), "
             f"сейчас {_fmt(float(o['last']))} ({float(o.get('pnl') or 0):+.1%}); стоп {_fmt(float(o['stop']))}; "
             + (f"цель {_fmt(float(o['take']))}; " if o.get("take") else "без цели; ") + f"{float(o.get('w') or 0) * _v3_fit(o):.0%} капитала"
-            + (" (урезана потолком)" if _v3_fit(o) < 1 else ""))
+            + ((" (не взята: бумага занята сборной)" if (((_M.get("PW_S") or {}).get("v3_fit") or {}).get(_v3_key(o)) or {}).get("why") == "dup"
+                else " (урезана потолком)") if _v3_fit(o) < 1 else ""))
 
 
 def _v3_events(PW, admin, st):
@@ -1423,7 +1426,14 @@ def _v3_events(PW, admin, st):
             continue
         side = "Покупка" if o.get("side", 1) > 0 else "Шорт"
         cap_ = ""
-        if V3_HARD_CAP and (o.get("d0") or "") >= V3CAP_SINCE:
+        dup_ = next((v for t_, v in _held(st, o.get("d0") or "").items() if t_ == o["t"] and not v.startswith("v3")), None) \
+            if (o.get("d0") or "") >= V3DUP_SINCE else None
+        if dup_:      # аудит P1-3б: бумага занята сборной → доля 0 (как при нехватке места под потолком), модель учитывает сделку виртуально
+            w_ = abs(float(o.get("w") or 0))
+            PW.S.setdefault("v3_fit", {})[k] = {"fit": 0.0, "w0": w_, "t": o["t"], "d0": o.get("d0"), "r": 0.0, "why": "dup"}
+            cap_ = (f"⚠️ <b>Одна позиция на бумагу</b>: по {html.escape(PW.tlabel(o['t']))} уже есть позиция сборной ({html.escape(dup_)}) — "
+                    "вход v3 <b>не брать</b> (без докупки и усреднения); модель учитывает сделку виртуально.\n")
+        elif V3_HARD_CAP and (o.get("d0") or "") >= V3CAP_SINCE:
             _ctx(PW)
             w_ = abs(float(o.get("w") or 0))
             load_wo = book(st)[1] - w_ * _v3_fit(o)
@@ -1454,7 +1464,9 @@ def _v3_events(PW, admin, st):
         PW.say(admin, f"{'✅' if float(x.get('pnl') or x.get('ret') or 0) >= 0 else '⛔️'} <b>v3 · закрыта · {html.escape(PW.tlabel(x['t']))}</b> — {html.escape(str(x.get('reason') or ''))}\n"
                       + (f"Вход {_fmt(float(x['entry']))} ({x['d0']}) → выход {_fmt(float(x['exit']))} ({x['d1']}), " if x.get("entry") and x.get("exit") else f"{x['d0']} → {x['d1']}, ")
                       + f"держали {x.get('days', '?')} дн.\nРезультат {float(x.get('ret') or 0):+.2%} по цене, {float(x.get('r') or 0):+.2f}R\n"
-                      + (f"Позиция была урезана потолком загрузки: на счёте {fr_['fit']:.0%} позиции ({fr_['fit'] * float(fr_['w0']):.0%} капитала вместо {float(fr_['w0']):.0%}).\n"
+                      + (("Позиция на счёт не бралась: по бумаге была позиция сборной (одна позиция на бумагу); результат модели — только виртуально.\n"
+                          if fr_.get("why") == "dup" else
+                          f"Позиция была урезана потолком загрузки: на счёте {fr_['fit']:.0%} позиции ({fr_['fit'] * float(fr_['w0']):.0%} капитала вместо {float(fr_['w0']):.0%}).\n")
                          if (fr_ := (PW.S.get("v3_fit") or {}).get(f"open:{x['t']}@{x['d0']}")) else "")
                       + f"{_load_line(st)}\n\n"
                         "<i>Вторая стратегия (v3). Не является индивидуальной инвестиционной рекомендацией.</i>")
@@ -1731,8 +1743,8 @@ def pnl_state(PW, st, js, day):
     sb, sb_closed, sb_mtm = float(rs.get("eq_m", rs["eq"])), float(rs["eq"]), float(rs.get("mtm") or 0)
     v3 = 0.0
     if js and js.get("equity"):
-        base = PW.S.setdefault("v3_base", {"day": day, "eq": float(js["equity"])})
-        v3 = (float(js["equity"]) / max(1.0, float(base["eq"])) - 1) * float(js.get("scale") or 0.5)
+        PW.S.setdefault("v3_base", {"day": day, "eq": float(js["equity"])})
+        v3 = _v3_part(PW)     # аудит P1-8: с поправкой на урезанные потолком позиции, как в risk_state (раньше — модель × 0,5 без поправки)
     tot = sb + v3
     hist = PW.S.setdefault("eq_hist", {})
     prev = [k for k in hist if k < day]
@@ -1742,7 +1754,7 @@ def pnl_state(PW, st, js, day):
         hist.pop(k, None)
     d_sb, d_v3 = sb - float(p.get("sb") or 0), v3 - float(p.get("v3") or 0)
     return dict(sb=sb, sb_closed=sb_closed, sb_mtm=sb_mtm, v3=v3, tot=tot, day_sb=d_sb, day_v3=d_v3, day=d_sb + d_v3, rs=rs,
-                peak=max([float(h.get("sb", 0)) + float(h.get("v3", 0)) for h in hist.values()] + [tot]))
+                peak=max(float((PW.S.get("ks") or {}).get("peak_tot", 0.0)), tot))   # аудит P1-7: тот же пик, что у предохранителя (risk_state)
 
 
 def report_text(PW, day=None):
@@ -1768,7 +1780,7 @@ def report_text(PW, day=None):
     L.append(f"• С начала учёта: <b>{_rub(pn['tot'] * C)}</b> ({pn['tot']:+.2%}) — сборная {_rub(pn['sb'] * C)} "
              f"(закрытые {_rub(pn['sb_closed'] * C)}, переоценка {_rub(pn['sb_mtm'] * C)}), v3 {_rub(pn['v3'] * C)}"
              + (f" (с {PW.S.get('v3_base', {}).get('day')})" if js else ""))
-    L.append(f"• Пик {pn['peak']:+.2%}, просадка от пика {ddp:.1%} (порог остановки {KS_DD:.0%})")
+    L.append(f"• Пик {pn['peak']:+.2%}, просадка от пика {ddp:.1%} (порог {'остановки' if KS_DD_MODE == 'halt' else 'разбора'} {KS_DD:.0%})")
     # 2. сделки дня
     sig = [x for x in (st.get("orders") or []) + trades if x.get("day") == day and (_live(x) or x.get("limit") is not None)]
     sig = list({_trade_key(x): x for x in sig}.values())

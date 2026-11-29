@@ -151,9 +151,9 @@ print("B1-4 OK: переходная сделка — размер не пере
 
 # ---- таблица смен правил: каждая сделка помечается правилами дня входа; новая смена не переписывает старые
 I.SIZING_SINCE, I.PER_TICKER_SINCE = "2026-11-25", "2026-11-25"
-assert I.rules_at("2026-11-20") == {"sizing": "initial", "per_ticker": "any", "ks_dd": "halt", "s1_fill": "snapshot", "v3_cap": "soft"}
-assert I.rules_at("2026-11-25") == {"sizing": "current", "per_ticker": "one", "ks_dd": "halt", "s1_fill": "snapshot", "v3_cap": "soft"}
-assert I.rules_at("2026-11-28") == {"sizing": "current", "per_ticker": "one", "ks_dd": "alert", "s1_fill": "low", "v3_cap": "soft"}
+assert I.rules_at("2026-11-20") == {"sizing": "initial", "per_ticker": "any", "ks_dd": "halt", "s1_fill": "snapshot", "v3_cap": "soft", "v3_dup": "allow"}
+assert I.rules_at("2026-11-25") == {"sizing": "current", "per_ticker": "one", "ks_dd": "halt", "s1_fill": "snapshot", "v3_cap": "soft", "v3_dup": "allow"}
+assert I.rules_at("2026-11-28") == {"sizing": "current", "per_ticker": "one", "ks_dd": "alert", "s1_fill": "low", "v3_cap": "soft", "v3_dup": "allow"}
 I.RULE_EXTRA = [("2026-12-10", "per_ticker", "s1f2")]
 assert I.rules_at("2026-12-01")["per_ticker"] == "one" and I.rules_at("2026-12-10")["per_ticker"] == "s1f2"
 assert I.sizing_base({"day": "2026-11-24"}) == "initial" and I.sizing_base({"day": "2026-12-11"}) == "current"

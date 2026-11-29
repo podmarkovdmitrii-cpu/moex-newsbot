@@ -62,4 +62,5 @@ for need in ("📊 <b>Отчёт за день", "<b>1. Результат по�
              "<b>4. Риск</b>", "<b>5. Вывод</b>", "Не является индивидуальной инвестиционной рекомендацией"):
     assert need in r, (need, r)
 assert not re.search(r"\d,\d{3}\b", re.sub(r"[+-]?\d+\.\d+%", "", r))
+assert ("порог разбора" in r) == (I.KS_DD_MODE != "halt") and "порог остановки" not in r.split("Пик")[1][:120] if I.KS_DD_MODE != "halt" else True, r   # аудит P1-6
 print("OK: формат сводки и отчёта — разделы, суммы в рублях, длина", len(s), "/", len(r))

@@ -163,3 +163,48 @@ assert abs(I._v3_part(PW) - p0) < 1e-12                              # резу�
 assert "закрытые — с 2026-01-01" in ln1 and "Счёт не меняется" in ln1
 print(ln2)
 print("v3 риск по модулям OK: худший месяц по эквити и по закрытым, серия убытков; счёт и загрузка не меняются")
+
+# 7) аудит P1-7/P1-8: сводка берёт тот же пик, что предохранитель (ks.peak_tot), и результат v3 с поправкой на урезание
+PW.S, PW.out = {"v3_init": True, "v3_base": {"day": day, "eq": 1_000_000}}, []
+I._ctx(PW)
+ANOM = 1.40
+o7 = dict(t="HHH", d0=day, side=1, entry=100, stop=97, w=0.17, pnl=0.0, fam="mom", last=100)
+v3([o7])
+I._v3_events(PW, 1, st)                                   # урезана до 10% из 17%
+v3([dict(o7, pnl=0.10, last=110)], equity=1_017_000)
+PW.S["eq_hist"] = {"2024-01-01": {"sb": 0.9, "v3": 0.0}}   # старый снимок с высоким «пиком» (вне окна предохранителя)
+st0 = {"trades": [], "orders": []}
+rs7 = I.risk_state(PW, st0, day)
+pn7 = I.pnl_state(PW, st0, I._v3(), day)
+assert abs(pn7["v3"] - I._v3_part(PW)) < 1e-12, (pn7["v3"], I._v3_part(PW))          # P1-8: поправка на урезание учтена
+assert abs(pn7["peak"] - PW.S["ks"]["peak_tot"]) < 1e-12, (pn7["peak"], PW.S["ks"])   # P1-7: пик — из предохранителя, не из старых снимков
+dd_sum = (1 + pn7["tot"]) / (1 + pn7["peak"]) - 1
+assert abs(dd_sum - rs7["dd_tot"]) < 1e-9, (dd_sum, rs7["dd_tot"])                  # просадка в сводке = просадке в /risk
+print("сводка OK: пик и просадка совпадают с предохранителем, v3 с поправкой на урезание")
+
+# 8) аудит P1-3б: одна позиция на бумагу в обе стороны — v3 не берёт бумагу сборной (доля 0), сборная не берёт бумагу v3
+I.V3DUP_SINCE = "2000-01-01"
+PW.S, PW.out = {"v3_init": True, "v3_base": {"day": day, "eq": 1_000_000}, "inlim": {f"S1:JJJ:{day}": True}}, []
+I._ctx(PW)
+ANOM = 0.05
+st8 = {"orders": [], "trades": [dict(strat="S1", t="JJJ", day=day, entry=100.0)]}       # открытая S1 по JJJ в лимите
+I.book = lambda st, reserve_day=None: ([], ANOM + I._v3_load())
+v3([dict(t="JJJ", d0=day, side=1, entry=100, stop=97, w=0.17, pnl=0.0, fam="mom", last=100),
+    dict(t="KKK", d0=day, side=1, entry=50, stop=48.5, w=0.17, pnl=0.0, fam="mom", last=50)])
+I._v3_events(PW, 1, st8)
+rec8 = PW.S["v3_fit"].get(f"open:JJJ@{day}")
+assert rec8 and rec8["fit"] == 0 and rec8["why"] == "dup", PW.S.get("v3_fit")
+assert any("Одна позиция на бумагу" in t and "не брать" in t and "JJJ" in t for t in PW.out), PW.out
+assert f"open:KKK@{day}" not in PW.S["v3_fit"]                                          # чужая бумага — без ограничений
+assert abs(I._v3_load() - 0.17) < 1e-9, I._v3_load()                                    # в загрузке только KKK
+assert "не взята: бумага занята сборной" in I._v3_open_line(PW, I._v3()["open"][0])
+assert I._held(st8, day).get("KKK", "").startswith("v3")                                # обратная сторона: сборная видит позицию v3
+I.V3DUP_SINCE = "2999-01-01"                                                            # до даты правила — без ограничения
+PW.S, PW.out = {"v3_init": True, "inlim": {f"S1:JJJ:{day}": True}}, []
+I._ctx(PW)
+v3([dict(t="JJJ", d0=day, side=1, entry=100, stop=97, w=0.17, pnl=0.0, fam="mom", last=100)])
+I._v3_events(PW, 1, st8)
+assert not (PW.S.get("v3_fit") or {}).get(f"open:JJJ@{day}")
+I.V3DUP_SINCE = "2026-11-30"
+assert I.rules_at("2026-11-29")["v3_dup"] == "allow" and I.rules_at("2026-11-30")["v3_dup"] == "block"
+print("v3 одна позиция на бумагу OK: бумага сборной → доля 0 с пометкой; до даты правила — без ограничения; сборная видит v3")
