@@ -1364,6 +1364,12 @@ def summary_text(PW, day=None):
         fl = fills_line()
         if fl:
             L.append(fl)
+        try:
+            rl = v3_risk_line(PW, js, day)
+            if rl:
+                L.append(rl)
+        except Exception as e:  # noqa: BLE001
+            log("v3 риск по модулям:", e)
     L.append("\n<i>Цены — последние снимки виртуального счёта; окончательные итоги дня — после закрытия торгов. "
              "Не является индивидуальной инвестиционной рекомендацией.</i>")
     txt = "\n".join(L)
@@ -1541,6 +1547,87 @@ def fills_line():
     avg = sum(r["slip"] for r in F) / len(F)
     return (f"Фактическое исполнение v3 (/fill, справочно): {len(F)} сторон, среднее проскальзывание {avg:+.2%} на сторону против модели ≈{V3_MODEL_SLIP:.2%} "
             f"(×{avg / V3_MODEL_SLIP:.1f}); по модулям: " + "; ".join(parts) + "; по способу: " + "; ".join(labs))
+
+
+def _v3_closed(js):
+    """Закрытые сделки модели v3: полный список из signals.json (closed: [t, fam, d0, d1, ret, pnl₽]), иначе последние 10 (recent)."""
+    c = (js or {}).get("closed")
+    if c:
+        return [dict(t=x[0], fam=x[1], d0=x[2], d1=x[3], ret=float(x[4]), pnl=float(x[5])) for x in c if x and x[3]]
+    return [dict(t=x["t"], fam=x.get("fam"), d0=x["d0"], d1=x["d1"], ret=float(x.get("ret") or 0), pnl=float(x.get("pnl") or 0))
+            for x in (js or {}).get("recent") or [] if x.get("d1")]
+
+
+def _v3_mod_snap(PW, js, day):
+    """Снимок дня по модулям v3 в долях капитала счёта (половинный размер): закрытые с начала + переоценка открытых.
+    Только для справочной строки «худший месяц по эквити»; на счёт и загрузку не влияет."""
+    cap = max(1.0, float(js.get("capital") or 1))
+    sc = float(js.get("scale") or 0.5)
+    v = {}
+    for x in _v3_closed(js):
+        v[x["fam"]] = v.get(x["fam"], 0.0) + x["pnl"] / cap * sc
+    for o in js.get("open") or []:
+        last, ent = float(o.get("last") or 0), float(o.get("entry") or 0)
+        if last > 0 and ent > 0:
+            v[o.get("fam")] = v.get(o.get("fam"), 0.0) + float(o.get("w") or 0) * int(o.get("side") or 1) * (last - ent) / last * _v3_fit(o)
+    H = PW.S.setdefault("v3_mod_hist", {})
+    H[day] = {k: round(x, 6) for k, x in v.items() if k}
+    for k in sorted(H)[:-500]:
+        H.pop(k, None)
+    return H
+
+
+def _worst_month(series):
+    """series: [(день, значение)] по возрастанию → худшее изменение за календарный месяц (от последнего значения прошлого месяца)."""
+    worst, prev, cur_m, last = None, None, None, None
+    for d, x in series:
+        m = d[:7]
+        if m != cur_m:
+            if cur_m is not None:
+                ch = last - (prev if prev is not None else first)
+                worst = ch if worst is None else min(worst, ch)
+                prev = last
+            else:
+                first = x
+            cur_m = m
+        last = x
+    if cur_m is not None:
+        ch = last - (prev if prev is not None else first)
+        worst = ch if worst is None else min(worst, ch)
+    return worst
+
+
+def v3_risk_line(PW, js, day=None):
+    """Строка сводки (справочно): по модулям v3 — худший месяц по эквити (с переоценкой, с начала снимков), худший месяц по закрытым
+    сделкам, длиннейшая серия убыточных закрытых сделок. Счёт, размеры, входы и выходы не меняются."""
+    if not js:
+        return ""
+    day = day or time.strftime("%Y-%m-%d", msk())
+    H = _v3_mod_snap(PW, js, day)
+    cap = max(1.0, float(js.get("capital") or 1))
+    sc = float(js.get("scale") or 0.5)
+    C = _v3_closed(js)
+    days = sorted(H)
+    parts = []
+    for fam in ("mom", "sbrk", "pull"):
+        tr = sorted((x for x in C if x["fam"] == fam), key=lambda x: (x["d1"], x["d0"]))
+        streak = best = 0
+        for x in tr:
+            streak = streak + 1 if x["pnl"] <= 0 else 0
+            best = max(best, streak)
+        mon = {}
+        for x in tr:
+            mon[x["d1"][:7]] = mon.get(x["d1"][:7], 0.0) + x["pnl"] / cap * sc
+        wc = min(mon.values()) if mon else None
+        ser = [(d, H[d].get(fam, 0.0)) for d in days if fam in H[d]]
+        we = _worst_month(ser) if len(ser) >= 2 else None
+        nm = V3_MODS.get(fam, fam).split(" — ")[0]
+        eq_s = (f"по эквити {we:+.1%}" if we is not None else "по эквити — копится")
+        parts.append(f"{nm}: худший месяц {eq_s}, по закрытым {wc:+.1%}" if wc is not None else f"{nm}: худший месяц {eq_s}, закрытых нет")
+        parts[-1] += f", серия убытков {best} (сделок {len(tr)})"
+    since = days[0] if days else day
+    return (f"Риск v3 по модулям (справочно, доля капитала счёта; эквити — с {since[8:10]}.{since[5:7]}.{since[:4]}, закрытые — с {js.get('start')}): "
+            + "; ".join(parts) + ". Счёт не меняется.")
 
 
 SCAN_MODE = os.environ.get("SCAN_MODE", "strategy")   # strategy — вечерний прогноз по сборной стратегии и v3; trend — прежний трендовый сканер (№24)
