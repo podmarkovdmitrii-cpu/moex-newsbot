@@ -199,7 +199,7 @@ def main():
     for a, b, lab in ((X1, CUR, "×1 − ×0,5 (жёсткий 150)"),
                       ("сборная | v3 полная ×0.75 | 150 жёстк.", CUR, "×0,75 − ×0,5 (жёсткий 150)")):
         d_ = (Mdf[a] - Mdf[b]).values
-        diffs = [moments((Mdf[x] - Mdf[CUR]).values)[0] for x in narrow if x != CUR]
+        diffs = [moments((Mdf[x] - Mdf[CUR]).values)[0] for x in narrow if x != CUR and (Mdf[x] - Mdf[CUR]).std() > 1e-12]   # №52б: без нулевых разниц (×0,5 мягк. = жёстк.)
         vd = float(np.var(diffs, ddof=1))
         sr, sk, ku = moments(d_)
         parts = [f"PSR(>0) {psr(sr, sk, ku, len(d_)):.2f}"]
@@ -219,6 +219,25 @@ def main():
     out["v3 одна 2013–26"] = dict(sr_y=sr * math.sqrt(252), skew=sk, kurt=ku)
     log(f"  v3 одна 2013–26: SR {sr * math.sqrt(252):.2f}, асимм. {sk:+.2f}, эксцесс {ku:.1f}, PSR(>0) {psr(sr, sk, ku, len(vr)):.2f}; " + "; ".join(parts))
     rep["dsr"] = out
+    # ---------- №52б: контроль метода — те же ряды с вычтенным средним (сигнала нет, волатильность и хвосты те же)
+    log("===== №52б: контроль метода — ряды с вычтенным средним =====")
+    M0 = Mdf - Mdf.mean()
+    # для PBO вычитание среднего по всей истории даёт PBO → 1 механически (лучшая в выборке обязана быть хуже вне выборки),
+    # поэтому контроль PBO — случайный знак дня, общий для всех конфигураций (дрейф убран, связи между конфигурациями сохранены)
+    sg = np.random.default_rng(52).choice([-1.0, 1.0], size=len(Mdf))
+    MS = Mdf.mul(sg, axis=0)
+    nul = {}
+    for fam, cols in (("широкая", wide), ("узкая (сколько v3)", narrow)):
+        o = cscv(MS[cols].values, cols, 16, cur=cols.index(CUR) if CUR in cols else None)
+        nul[f"cscv {fam}"] = o
+        log(f"  {fam} (случайный знак дня): PBO {o['pbo']:.2f}; SR лучшей в выборке {o['sr_is']:.2f} → вне выборки {o['sr_oos']:.2f}")
+    r0 = M0[CUR].values + 1e-12
+    for N in (84, 100, 200):
+        nul[f"dsr N{N}"] = dsr(r0, var_w, N)[0]
+    nul["psr0"] = psr(*moments(r0), len(r0))
+    log(f"  текущая с вычтенным средним: PSR(>0) {nul['psr0']:.2f}; DSR при N=84 / 100 / 200 (дисперсия — по настоящей сетке): "
+        f"{nul['dsr N84']:.2f} / {nul['dsr N100']:.2f} / {nul['dsr N200']:.2f}")
+    rep["null52b"] = nul
     json.dump(rep, open(os.path.join(TR.MODELS, "exp52_report.json"), "w"), ensure_ascii=False, indent=1, default=str)
     log("===== ИТОГ ПРОВЕРКИ №52 =====", round(time.time() - t0), "с")
 
