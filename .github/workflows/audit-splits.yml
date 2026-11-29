@@ -1,0 +1,32 @@
+name: "Аудит P2-3/P2-4 — сплиты бумаг v3 и ликвидность (только чтение)"
+
+# Справочник сплитов ISS для 61 бумаги v3, непоправленные скачки в дневных рядах исследований, медиана оборота за год.
+# Кэш данных только читается, ничего не сохраняется, бот не затрагивается. Не является индивидуальной инвестиционной рекомендацией.
+on:
+  workflow_dispatch:
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Сертификаты НУЦ Минцифры (iss.moex.com)
+        run: |
+          for f in russian_trusted_root_ca_pem.crt russian_trusted_sub_ca_pem.crt; do
+            curl -sSfL --max-time 30 "https://gu-st.ru/content/lending/$f" >> "$RUNNER_TEMP/ru_ca.pem" && echo >> "$RUNNER_TEMP/ru_ca.pem"
+          done
+      - name: Дневные ряды исследований — только чтение
+        uses: actions/cache/restore@v4
+        with:
+          path: anomaly-data
+          key: anomaly-data-${{ github.run_id }}
+          restore-keys: anomaly-data-
+      - name: Сплиты и ликвидность
+        env:
+          RU_CA: ${{ runner.temp }}/ru_ca.pem
+          ANOM_DATA: ${{ github.workspace }}/anomaly-data
+        run: python newsbot/anomaly/split_scan.py
