@@ -25,6 +25,12 @@ jobs:
           python-version: '3.12'
       - name: Библиотеки
         run: pip install --quiet "scikit-learn==1.5.2" pandas numpy matplotlib
+      - name: Сертификаты НУЦ Минцифры (нужны для API Т-Пульса)
+        continue-on-error: true
+        run: |
+          for f in russian_trusted_root_ca_pem.crt russian_trusted_sub_ca_pem.crt; do
+            curl -sSfL --max-time 30 "https://gu-st.ru/content/lending/$f" >> "$RUNNER_TEMP/ru_ca.pem" && echo >> "$RUNNER_TEMP/ru_ca.pem"
+          done
       - name: Кэш исторических свечей (докачка)
         if: ${{ !inputs.report_only }}
         uses: actions/cache/restore@v4
@@ -50,6 +56,7 @@ jobs:
         env:
           ANOM_DATA: ${{ github.workspace }}/anomaly-data
           ANOM_MODELS: ${{ github.workspace }}/anomaly-models
+          RU_CA: ${{ runner.temp }}/ru_ca.pem   # аудит P6-1: сертификат НУЦ Минцифры (iss/apim.moex.com), как в news-bot.yml
           NEWS_STATE: ${{ github.workspace }}/newsbot-state
           CHANNEL_STATE: ${{ github.workspace }}/tmp-state
           ANOM_BUDGET_MIN: '180'
@@ -109,6 +116,7 @@ jobs:
         env:
           ANOM_DATA: ${{ github.workspace }}/anomaly-data
           ANOM_MODELS: ${{ github.workspace }}/anomaly-models
+          RU_CA: ${{ runner.temp }}/ru_ca.pem   # аудит P6-1: сертификат НУЦ Минцифры (iss/apim.moex.com), как в news-bot.yml
           NEWS_STATE: ${{ github.workspace }}/newsbot-state
           CHANNEL_STATE: ${{ github.workspace }}/tmp-state
           EXP_H_DIR: ${{ github.workspace }}/h-old
@@ -128,6 +136,7 @@ jobs:
         if: success()
         env:
           ANOM_MODELS: ${{ github.workspace }}/anomaly-models
+          RU_CA: ${{ runner.temp }}/ru_ca.pem   # аудит P6-1: сертификат НУЦ Минцифры (iss/apim.moex.com), как в news-bot.yml
           NEWS_STATE: ${{ github.workspace }}/newsbot-state
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
@@ -141,7 +150,8 @@ jobs:
           path: anomaly-data
           key: anomaly-data-${{ github.run_id }}
       - name: Сохранить модели
-        if: ${{ always() && !inputs.report_only }}
+        # аудит P6-1: неудачное обучение не должно затирать рабочие модели (29.11 пустой кэш 195 Б ушёл в живого бота)
+        if: ${{ success() && !inputs.report_only && hashFiles('anomaly-models/*.pkl') != '' }}
         uses: actions/cache/save@v4
         with:
           path: anomaly-models
