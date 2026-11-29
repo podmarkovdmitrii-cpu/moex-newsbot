@@ -514,6 +514,21 @@
     };
   }
 
-  const API = { prepare, run, metrics, regimeOf, FAM, I, COST_TRADER, ind: { ema, sma, atr, rsi, hhv, llv } };
+  // аудит P2-3: поправка на сплит/консолидацию — та же логика, что common.adjust_splits в исследованиях (на них проверена v3):
+  // открытие дня к закрытию предыдущего вне [1/3,5; 3,5] → все более ранние цены (o, h, l, c) умножаются на это отношение.
+  // rows: [[день, o, h, l, c, оборот], ...] → новый массив (оборот в рублях не меняется).
+  function splitAdjust(rows) {
+    const out = rows.map(r => r.slice());
+    for (let i = out.length - 1; i > 0; i--) {
+      const pc = out[i - 1][4], o = out[i][1];
+      if (!(pc > 0 && o > 0)) continue;
+      const r = o / pc;
+      if (!(r > 3.5 || r < 1 / 3.5)) continue;
+      for (let j = 0; j < i; j++) for (let f = 1; f <= 4; f++) out[j][f] *= r;
+    }
+    return out;
+  }
+
+  const API = { prepare, run, metrics, regimeOf, splitAdjust, FAM, I, COST_TRADER, ind: { ema, sma, atr, rsi, hhv, llv } };
   if (typeof module !== 'undefined' && module.exports) module.exports = API; else root.RG = API;
 })(typeof window !== 'undefined' ? window : globalThis);

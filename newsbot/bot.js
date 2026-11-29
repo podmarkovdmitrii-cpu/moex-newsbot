@@ -385,7 +385,8 @@ function divAdjust(t, rows) { // множитель поправки на див
 function runStrategy(S, data, live, today) {
   const sec = {}, div = {}, fac = {}, lots = {};
   for (const [t, rows0] of Object.entries(data.sec)) {
-    const rows = rows0.slice(); if (live.sec[t] && !WKD(today)) rows.push(live.sec[t]); // торги выходного дня в расчёт v3 не идут (модель проверена на будних сессиях)
+    let rows = rows0.slice(); if (live.sec[t] && !WKD(today)) rows.push(live.sec[t]); // торги выходного дня в расчёт v3 не идут (модель проверена на будних сессиях)
+    rows = RG.splitAdjust(rows);   // аудит P2-3: сплит/консолидация — как в исследованиях (common.adjust_splits), до дивидендов и индикаторов
     if (rows.length < 60) continue;
     const A = divAdjust(t, rows);
     sec[t] = rows.map((r, i) => [r[0], r[1] * A.f[i], r[2] * A.f[i], r[3] * A.f[i], r[4] * A.f[i], r[5]]);
