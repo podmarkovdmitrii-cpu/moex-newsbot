@@ -116,6 +116,38 @@ def by_years(V, name):
 
 
 # ---------------------------------------------------------------- (5) проскальзывание по ALGOPACK
+def auction_check(got, Dd):
+    """№50в: какой аукцион даёт цену открытия дневного ряда (утренняя сессия с 2023 или основная в 10:00) и сколько оборота в первой 5-минутке."""
+    opens = {t: {r[0][:10]: float(r[1]) for r in rows} for t, rows in Dd.items()}
+    rows = []
+    for (t, d), g in got.items():
+        o = opens.get(t, {}).get(d)
+        if not o:
+            continue
+        rows.append(dict(y=d[:4], t0=g["t0"], m1=abs(g["o5"] / o - 1), m10=abs(g["o10"] / o - 1) if g["o10"] == g["o10"] else np.nan,
+                         same=g["t0"] >= "10:00", val1=g["val1"], val10=g["val10"]))
+    df = pd.DataFrame(rows)
+    if df.empty:
+        log("  аукцион: нет данных")
+        return
+    for y, h in df.groupby("y"):
+        t0s = h.t0.value_counts().head(3)
+        early = h[~h.same]
+        line = (f"  {y}: дней {len(h)}; время первого 5-мин бара: " + ", ".join(f"{k} ({v})" for k, v in t0s.items()))
+        if len(early):
+            line += (f"; дни с утренней сессией {len(early)}: цена открытия дня совпадает (≤0,1%) с первой сделкой утра в {np.mean(early.m1 <= 0.001):.0%}, "
+                     f"с первой сделкой в 10:00 — в {np.mean(early.m10 <= 0.001):.0%}")
+        else:
+            line += f"; совпадение с первой сделкой (≤0,1%) в {np.mean(h.m1 <= 0.001):.0%}"
+        line += f"; оборот первого 5-мин бара: медиана {h.val1.median() / 1e6:.1f} млн ₽, 10-й процентиль {h.val1.quantile(0.1) / 1e6:.2f} млн ₽"
+        if len(early):
+            line += f"; бара 10:00 — медиана {early.val10.median() / 1e6:.1f} млн ₽"
+        log(line)
+    for cap in (1e5, 1e6, 3e6):
+        q = 0.17 * cap / df.val1
+        log(f"  заявка v3 при капитале {cap / 1e6:g} млн ₽ (≈17%, {0.17 * cap / 1e3:.0f} тыс ₽): доля в обороте первого 5-мин бара — медиана {q.median():.1%}, 90-й процентиль {q.quantile(0.9):.1%}, > 10% оборота в {np.mean(q > 0.1):.0%} дней")
+
+
 def slip_estimate(V, Dd, token):
     import exp14 as E14
     L = [x for x in V["list"] if x[2] >= "2020-01-01"]
@@ -154,13 +186,18 @@ def slip_estimate(V, Dd, token):
             ob = ob.assign(tt=ob.tradetime.astype(str).str[:5]).sort_values("tt")
             spv = pd.to_numeric(ob.spread_bbo, errors="coerce")
             sp, sp1 = float(spv.head(3).mean()), float(spv.iloc[0])
-        return k, dict(vw=vw, sp=sp, sp1=sp1, t0=str(b.tt.iloc[0]), o5=float(n(b, "pr_open").iloc[0]))
+        m10 = tr[tr.tt >= "10:00"].head(1)
+        return k, dict(vw=vw, sp=sp, sp1=sp1, t0=str(b.tt.iloc[0]), o5=float(n(b, "pr_open").iloc[0]),
+                       val1=float(n(b, "val").iloc[0]), o10=float(n(m10, "pr_open").iloc[0]) if len(m10) else np.nan,
+                       t10=str(m10.tt.iloc[0]) if len(m10) else "", val10=float(n(m10, "val").iloc[0]) if len(m10) else np.nan)
     got = {}
     with cf.ThreadPoolExecutor(int(os.environ.get("EXP_A5_WORKERS", "8"))) as ex:
         for k, r in ex.map(one, keys):
             if r:
                 got[k] = r
     log(f"  получено бумаго-дней ALGOPACK: {len(got)} из {len(keys)}")
+    if os.environ.get("EXP50_AUCTION") == "1":
+        auction_check(got, Dd)
     opens = {t: {r[0][:10]: float(r[1]) for r in rows} for t, rows in Dd.items()}
     rows, bad_open, bad_sp = [], 0, 0
     for t, d, side, fam, kind in need:
