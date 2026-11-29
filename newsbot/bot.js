@@ -501,6 +501,7 @@ function writeSignals(S, res, data, today) {
     scale: V3_SCALE, riskPct: STRAT.riskPct * V3_SCALE,
     pend: (r.pendEntries || []).map(q => { const c = D.S[q.t].c[to]; return { t: q.t, name: name(q.t), side: q.side, fam: q.m.fam, why: q.why, entry: rr(q.t, c), stop: rr(q.t, c * (1 - q.side * STRAT.stopPct)), take: q.m.take ? rr(q.t, c * (1 + q.side * q.m.take * STRAT.stopPct)) : null }; }),
     watch: watch.slice(0, 14),
+    closed: tr.map(x => [x.t, x.fam, x.d0, x.d1, +x.ret.toFixed(4), Math.round(x.pnl)]),   // для справочной строки «риск v3 по модулям» (худший месяц, серия убытков)
     recent: tr.slice(-10).map(x => ({ t: x.t, side: x.side, fam: x.fam, d0: x.d0, d1: x.d1, days: x.days, entry: raw(x.t, x.d0, x.entry), exit: raw(x.t, x.d1, x.exit), ret: x.ret, r: x.r, pnl: x.pnl, reason: x.reason })),
   };
   fs.mkdirSync(STATE_DIR, { recursive: true });
