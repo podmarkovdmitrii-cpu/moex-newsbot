@@ -77,9 +77,6 @@ jobs:
           ANOM_MODELS: ${{ github.workspace }}/anomaly-models
           TELEGRAPH_TOKEN: ${{ secrets.TELEGRAPH_TOKEN }}
         run: python newsbot/channel/jobs.py
-      - name: Сохранить состояние паблика
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: channel-state
-          key: channel-state-${{ github.run_id }}
+      # Аудит P6-2 (29.11.2026): состояние паблика (channel-state) сохраняет только новостной бот (news-bot.yml), который работает
+      # непрерывно. Ручной запуск здесь читает его, но не сохраняет: иначе копия, взятая до запуска, затирала более новое
+      # состояние бота (виртуальный счёт, журнал сделок), если бот успел сохраниться раньше, чем закончился этот запуск.
