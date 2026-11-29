@@ -444,6 +444,7 @@ HELP_ADMIN = ("Команды администратора:\n"
               "/remove — убрать сделку из портфеля бота или закрыть её по рынку (кнопки), вернуть убранную\n"
               "/dayreport — отчёт за день по стратегиям (автоматически — 23:55 МСК, в выходные 19:15)\n"
               "/capital 500000 — капитал для расчёта результата в рублях\n"
+              "/fill ТИКЕР ЦЕНА [ЧЧ:ММ] [вход|выход] [аукцион] — ваше фактическое исполнение сделки v3 (справочно, для замера проскальзывания; счёт не меняется)\n"
               "/summary — сводка сборной стратегии за день (автоматически — каждый торговый день в 19:05 МСК)\n"
               "/testsignal — проверочные сообщения сборной стратегии в боевом формате (состояние не меняется)\n"
               "/ta ТИКЕР — теханализ акции, индекса (/ta IMOEX) или фьючерса (/ta Si, /ta SiZ6): тренд, средние, индикаторы, свечи, уровни, трендовые линии, сценарии + картинка\n"
@@ -577,6 +578,10 @@ def on_message(msg):
     elif cmd in ("/dayreport", "/итоги", "/итог") and admin:
         import idea_scan as IS
         say(uid, IS.report_text(sys.modules[__name__]))
+    elif cmd in ("/fill", "/исполнение") and admin:
+        import idea_scan as IS
+        IS._ctx(sys.modules[__name__])
+        say(uid, IS.fill_cmd(sys.modules[__name__], text))
     elif cmd in ("/capital", "/капитал") and admin:
         import idea_scan as IS
         arg = re.sub(r"[^\d.]", "", text.split(maxsplit=1)[1]) if len(text.split()) > 1 else ""

@@ -96,3 +96,34 @@ assert not PW.S.get("v3_fit")
 I.V3CAP_SINCE = "2026-11-29"
 assert I.rules_at("2026-11-28")["v3_cap"] == "soft" and I.rules_at("2026-11-29")["v3_cap"] == "hard"
 print("v3 потолок OK: целиком / урезание до остатка / вне лимита / до даты правила; загрузка и результат по взятой доле")
+
+# 5) /fill — фактическое исполнение v3 (справочно): проскальзывание против направления, метки, строка сводки; счёт не меняется
+I.V3_OPEN_HM = "10:00"   # для теста; в боте по №50в — 07:00
+PW.S, PW.out = {"v3_init": True}, []
+I._ctx(PW)
+v3([dict(t="EEE", d0=day, side=1, entry=100, stop=97, w=0.17, pnl=0.0, fam="mom", last=100),
+    dict(t="FFF", d0=day, side=-1, entry=50, stop=51.5, w=0.17, pnl=0.0, fam="sbrk", last=50)],
+   recent=[dict(t="GGG", d0="2026-11-01", d1=day, side=1, entry=10, exit=11, ret=0.1, fam="pull", reason="Цель")])
+r1 = I.fill_cmd(PW, "/fill EEE 100,3 10:07")
+r2 = I.fill_cmd(PW, "/fill FFF 50 аукцион")
+r3 = I.fill_cmd(PW, "/fill GGG 10,98 10:40 выход")
+F = {x["t"]: x for x in PW.S["v3_fills"]}
+assert abs(F["EEE"]["slip"] - 0.003) < 1e-9 and F["EEE"]["label"] == "в первые 15 минут", F["EEE"]
+assert F["FFF"]["slip"] == 0 and F["FFF"]["label"] == "аукцион", F["FFF"]
+# шорт продан дешевле модели — против вас (+), дороже — в вашу пользу (−); цена = модели без явного «аукцион» — «совпало с моделью»
+I.fill_cmd(PW, "/fill FFF 49.9 10:03")
+F = {x["t"]: x for x in PW.S["v3_fills"]}
+assert abs(F["FFF"]["slip"] - 0.002) < 1e-6, F["FFF"]
+I.fill_cmd(PW, "/fill FFF 50.1")
+F = {x["t"]: x for x in PW.S["v3_fills"]}
+assert abs(F["FFF"]["slip"] + 0.002) < 1e-6 and F["FFF"]["label"] == "время не указано", F["FFF"]
+I.fill_cmd(PW, "/fill FFF 50")
+F = {x["t"]: x for x in PW.S["v3_fills"]}
+assert F["FFF"]["label"] == "совпало с моделью", F["FFF"]
+assert abs(F["GGG"]["slip"] - 0.02 / 11) < 1e-5 and F["GGG"]["label"] == "опоздание" and F["GGG"]["kind"] == "выход", F["GGG"]   # продажа ниже цели — против вас
+assert "Виртуальный счёт не меняется" in r1 and "против вас" in r1
+assert "нет открытой" in I.fill_cmd(PW, "/fill ZZZ 1")
+ln = I.fills_line()
+assert "3 сторон" in ln and "опоздание 1 ст." in ln and "совпало с моделью 1 ст." in ln, ln
+assert not PW.S.get("v3_fit")                       # учёт счёта не тронут
+print("v3 /fill OK: проскальзывание по направлению, метки аукцион / 15 мин / опоздание, выход, строка сводки")

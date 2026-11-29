@@ -1360,7 +1360,10 @@ def summary_text(PW, day=None):
             L.append(_v3_open_line(PW, o) + f"; {_rub(float(o.get('w') or 0) * float(o.get('pnl') or 0) * C)}")
         pend = js.get("pend") or []
         if pend:
-            L.append("Сигналы v3 на завтра (вход на открытии): " + ", ".join(f"{html.escape(PW.tlabel(q['t']))} {'покупка' if q.get('side', 1) > 0 else 'шорт'}" for q in pend))
+            L.append("Сигналы v3 на завтра (заявка в аукцион открытия, не догонять): " + ", ".join(f"{html.escape(PW.tlabel(q['t']))} {'покупка' if q.get('side', 1) > 0 else 'шорт'}" for q in pend))
+        fl = fills_line()
+        if fl:
+            L.append(fl)
     L.append("\n<i>Цены — последние снимки виртуального счёта; окончательные итоги дня — после закрытия торгов. "
              "Не является индивидуальной инвестиционной рекомендацией.</i>")
     txt = "\n".join(L)
@@ -1427,7 +1430,8 @@ def _v3_events(PW, admin, st):
         rs_ = risk_state(PW, st)
         halt_ = (f"🛑 <b>Действует аварийная остановка</b> ({html.escape(rs_['why'])}) — по правилам вход v3 не берётся; модель v3 учитывает сделку "
                  "только виртуально.\n") if rs_["halted"] and (PW.S.get("ks") or {}).get("dd_halt") else ""
-        PW.say(admin, halt_ + cap_ + f"🔷 <b>v3 · {side} · {html.escape(PW.tlabel(o['t']))}</b> — открыта {o.get('d0')} (вход на открытии)\n"
+        PW.say(admin, halt_ + cap_ + f"🔷 <b>v3 · {side} · {html.escape(PW.tlabel(o['t']))}</b> — открыта {o.get('d0')} (вход по цене открытия" + (f" утренней сессии, {V3_OPEN_HM} МСК" if V3_OPEN_HM else "") + ")\n"
+                      f"Исполнение: {V3_EXEC.get(o.get('fam'), V3_EXEC['pull'])}" + (f"; {V3_THIN}" if V3_OPEN_HM else "") + f". Свою цену — /fill {o['t']} ЦЕНА ЧЧ:ММ [аукцион] (справочно)\n"
                       f"Вход {_fmt(float(o['entry']))} · стоп <b>{_fmt(float(o['stop']))}</b> (−3%) · "
                       + (f"цель <b>{_fmt(float(o['take']))}</b>" if o.get("take") else "без цели (выход по стопу/безубытку или ротации)") + "\n"
                       f"Правило выхода: {V3_MODS.get(o.get('fam'), '')}\n"
@@ -1451,6 +1455,92 @@ def _v3_events(PW, admin, st):
     PW.S["v3_init"] = True
     for k in [k for k, v in seen.items() if time.time() - v > 400 * 86400]:
         seen.pop(k, None)
+
+
+V3_OPEN_HM = os.environ.get("V3_OPEN_HM", "07:00")     # №50в: цена открытия дневных данных v3 = первая сделка утренней сессии (2025–2026; до 2025 — 10:00); "" — время не указывать
+V3_MODEL_SLIP = 0.0006                                  # модель v3: ≈0,06% на сторону (0,05/0,1/0,2% по обороту, в среднем по сделкам 2020–2026)
+V3_EXEC = {"mom": "заявка в аукцион открытия или сразу на открытии; не догонять — у импульса вход в первые 15 минут исторически стоил примерно в 3 раза дороже модели",
+           "sbrk": "заявка в аукцион открытия или сразу на открытии; не догонять — у шорта вход в первые 15 минут исторически стоил в 4–8 раз дороже модели",
+           "pull": "заявка в аукцион открытия или сразу на открытии; откату опоздание почти не вредит, но он и так даёт мало — долю не увеличивать"}
+V3_THIN = "оборот первых 5 минут утренней сессии невелик (2026: медиана ≈1,7 млн ₽) — крупную заявку лучше лимитом около цены открытия"
+
+
+def _hm_add(hm, minutes):
+    h, m = map(int, hm.split(":"))
+    t = h * 60 + m + minutes
+    return f"{t // 60:02d}:{t % 60:02d}"
+
+
+def _fill_label(px, ref, at, auction=False):
+    """Пометка фактического исполнения v3: «аукцион» — только если указано явно; совпало с моделью; на открытии / в первые 15 минут / опоздание;
+    без времени — «время не указано» (опоздание не ставится)."""
+    if auction:
+        return "аукцион"
+    if ref and abs(px / ref - 1) <= 0.0001:
+        return "совпало с моделью"
+    if at and V3_OPEN_HM:
+        if at <= _hm_add(V3_OPEN_HM, 1):
+            return "на открытии"
+        return "в первые 15 минут" if at <= _hm_add(V3_OPEN_HM, 15) else "опоздание"
+    return "время не указано"
+
+
+def fill_cmd(PW, text):
+    """/fill ТИКЕР ЦЕНА [ЧЧ:ММ] [вход|выход] — фактическое исполнение сделки v3 (справочно: виртуальный счёт не меняется).
+    Ориентир — цена модели (открытие дня); проскальзывание считается против направления сделки."""
+    p = text.replace(",", ".").split()[1:]
+    if len(p) < 2:
+        return ("Формат: /fill ТИКЕР ЦЕНА [ЧЧ:ММ] [вход|выход] [аукцион]\nНапример: /fill SBER 312.4 07:01 вход или /fill SBER 311.5 аукцион. "
+                "Записывается в справочный журнал фактических исполнений v3; виртуальный счёт не меняется.")
+    t = p[0].upper().lstrip("$")
+    try:
+        px = float(p[1])
+    except ValueError:
+        return "Цена — число, например /fill SBER 312.4"
+    at = next((x for x in p[2:] if _re_ev.fullmatch(r"\d{1,2}:\d{2}", x)), "")
+    at = at.zfill(5) if at else ""
+    kind = "выход" if any(x.lower().startswith(("вых", "exit", "закр")) for x in p[2:]) else "вход"
+    auction = any(x.lower().startswith(("аукц", "auct")) for x in p[2:])
+    js = _v3() or {}
+    pos = None
+    if kind == "вход":
+        pos = next((o for o in js.get("open") or [] if o["t"] == t), None)
+        ref = float(pos["entry"]) if pos else None
+        side = int(pos.get("side", 1)) if pos else 1
+    else:
+        pos = next((x for x in js.get("recent") or [] if x["t"] == t and x.get("d1")), None)
+        ref = float(pos["exit"]) if pos and pos.get("exit") else None
+        side = -int(pos.get("side", 1)) if pos else -1
+    if not pos or not ref:
+        return f"По {html.escape(t)} нет {'открытой' if kind == 'вход' else 'недавно закрытой'} позиции v3 — исполнение не записано."
+    slip = side * (px / ref - 1)
+    lab = _fill_label(px, ref, at, auction)
+    rec = {"t": t, "px": px, "at": at, "kind": kind, "ref": ref, "slip": round(slip, 6), "fam": pos.get("fam") or "",
+           "d0": pos.get("d0"), "label": lab, "day": time.strftime("%Y-%m-%d", msk()), "ts": int(time.time())}
+    F = PW.S.setdefault("v3_fills", [])
+    F[:] = [r for r in F if not (r["t"] == t and r["d0"] == rec["d0"] and r["kind"] == kind)] + [rec]
+    PW.save()
+    return (f"📝 Записано (справочно): v3 {html.escape(PW.tlabel(t))} — {kind} {_fmt(px)}" + (f" в {at}" if at else "")
+            + f"; цена модели {_fmt(ref)} → {slip:+.2%} {'против вас' if slip > 0 else 'в вашу пользу' if slip < 0 else ''} "
+            f"(модель ≈{V3_MODEL_SLIP:.2%}); метка «{lab}». Виртуальный счёт не меняется.")
+
+
+def fills_line():
+    """Строка сводки: фактическое проскальзывание v3 по /fill против модели, по модулям; опоздания."""
+    F = (_M.get("PW_S") or {}).get("v3_fills") or []
+    if not F:
+        return ""
+    by = {}
+    for r in F:
+        by.setdefault(r.get("fam") or "?", []).append(r["slip"])
+    bl = {}
+    for r in F:
+        bl.setdefault(r.get("label") or "?", []).append(r["slip"])
+    parts = [f"{V3_MODS.get(k, k).split(' — ')[0]} {len(v)} ст., {sum(v) / len(v):+.2%}" for k, v in by.items()]
+    labs = [f"{k} {len(v)} ст., {sum(v) / len(v):+.2%}" for k, v in sorted(bl.items())]
+    avg = sum(r["slip"] for r in F) / len(F)
+    return (f"Фактическое исполнение v3 (/fill, справочно): {len(F)} сторон, среднее проскальзывание {avg:+.2%} на сторону против модели ≈{V3_MODEL_SLIP:.2%} "
+            f"(×{avg / V3_MODEL_SLIP:.1f}); по модулям: " + "; ".join(parts) + "; по способу: " + "; ".join(labs))
 
 
 SCAN_MODE = os.environ.get("SCAN_MODE", "strategy")   # strategy — вечерний прогноз по сборной стратегии и v3; trend — прежний трендовый сканер (№24)
