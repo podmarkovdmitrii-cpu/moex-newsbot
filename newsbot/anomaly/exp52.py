@@ -231,6 +231,20 @@ def main():
         o = cscv(MS[cols].values, cols, 16, cur=cols.index(CUR) if CUR in cols else None)
         nul[f"cscv {fam}"] = o
         log(f"  {fam} (случайный знак дня): PBO {o['pbo']:.2f}; SR лучшей в выборке {o['sr_is']:.2f} → вне выборки {o['sr_oos']:.2f}")
+    # №52в: один случайный знак — одна реализация (PBO широкой 0,35, узкой 0,13); распределение PBO по K независимым знакам
+    K = int(os.environ.get("EXP52_K", "100"))
+    for fam, cols in (("широкая", wide), ("узкая (сколько v3)", narrow)):
+        real = rep[f"cscv {fam}"]["pbo"]
+        Xv = Mdf[cols].values
+        pb = []
+        for k in range(K):
+            sk_ = np.random.default_rng(5200 + k).choice([-1.0, 1.0], size=len(Xv))
+            pb.append(cscv(Xv * sk_[:, None], cols, 16)["pbo"])
+        pb = np.array(pb)
+        q = np.percentile(pb, [5, 25, 50, 75, 95])
+        nul[f"pbo_dist {fam}"] = dict(mean=float(pb.mean()), q=[float(x) for x in q], real=real, real_pct=float((pb <= real).mean()))
+        log(f"  №52в {fam}: PBO по {K} случайным знакам — среднее {pb.mean():.2f}, 5/25/50/75/95%: " + " / ".join(f"{x:.2f}" for x in q)
+            + f"; настоящий PBO {real:.2f} — ниже него {(pb <= real).mean():.0%} нулевых реализаций")
     r0 = M0[CUR].values + 1e-12
     for N in (84, 100, 200):
         nul[f"dsr N{N}"] = dsr(r0, var_w, N)[0]
