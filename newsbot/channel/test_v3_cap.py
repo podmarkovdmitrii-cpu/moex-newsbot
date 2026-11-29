@@ -208,3 +208,19 @@ assert not (PW.S.get("v3_fit") or {}).get(f"open:JJJ@{day}")
 I.V3DUP_SINCE = "2026-11-30"
 assert I.rules_at("2026-11-29")["v3_dup"] == "allow" and I.rules_at("2026-11-30")["v3_dup"] == "block"
 print("v3 одна позиция на бумагу OK: бумага сборной → доля 0 с пометкой; до даты правила — без ограничения; сборная видит v3")
+
+# 9) аудит P6-1б: нет моделей аномалий → одно предупреждение за цикл; модели на месте → молчит
+md = tempfile.mkdtemp()
+os.environ["ANOM_MODELS"] = md
+PW.out = []
+I._M.pop("models_warned", None)
+assert set(I.models_check(PW, 1)) == set(I.MODEL_FILES)
+I.models_check(PW, 1)
+assert sum("Модели аномалий не найдены" in t for t in PW.out) == 1, PW.out     # не спам: одно сообщение за цикл
+for f in I.MODEL_FILES:
+    open(os.path.join(md, f), "w").write("x")
+I._M.pop("models_warned", None)
+PW.out = []
+assert I.models_check(PW, 1) == [] and not PW.out
+os.environ.pop("ANOM_MODELS")
+print("модели OK: предупреждение без моделей — одно за цикл; с моделями — тишина")

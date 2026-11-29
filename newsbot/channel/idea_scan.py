@@ -1019,6 +1019,27 @@ def _lifecycle(PW, st, admin):
         life.pop(k, None)
 
 
+MODEL_FILES = ("meta.json", "daily_y.pkl", "intra_y.pkl", "filter_R4.pkl", "filter_R2.pkl")
+
+
+def models_missing():
+    """Аудит P6-1б: каких файлов моделей аномалий нет в ANOM_MODELS (без них прогноз и сигналы S1/F4/F2 не строятся)."""
+    base = os.environ.get("ANOM_MODELS") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "anomaly", "models")
+    return [f for f in MODEL_FILES if not os.path.exists(os.path.join(base, f))]
+
+
+def models_check(PW, admin):
+    """Одно предупреждение администратору за цикл бота (процесс), если моделей нет; 29.11.2026 бот 17 часов работал без моделей молча."""
+    miss = models_missing()
+    _M["models_missing"] = miss
+    if miss and not _M.get("models_warned"):
+        _M["models_warned"] = True
+        PW.say(admin, "⚠️ <b>Модели аномалий не найдены</b>: нет " + ", ".join(miss) + ".\n"
+                      "Без них прогноз аномалий и сигналы S1/F4/F2 не строятся (виртуальный счёт новых сделок не получит). "
+                      "Проверьте последний запуск «Модель аномалий» и кэш anomaly-models (Actions → Caches), при необходимости перезапустите обучение.")
+    return miss
+
+
 def intraday(PW):
     """Сигналы и все события сделок сборной стратегии (S1 + F4/F2 «верхние 30%») → администратору; лимита позиций нет."""
     t = msk()
@@ -1037,6 +1058,10 @@ def intraday(PW):
     _M["inlim"] = PW.S.setdefault("inlim", {})
     _M["inlim_since"] = PW.S.setdefault("inlim_since", time.strftime("%Y-%m-%d", msk()))
     allowed = guard(PW, admin)
+    try:
+        models_check(PW, admin)
+    except Exception as e:  # noqa: BLE001
+        log("модели:", e)
     if (t.tm_wday < 5 or WEEKEND) and "10:00" <= hm <= "18:50":
         _signals(PW, st, day, admin, allowed)
     _lifecycle(PW, st, admin)
@@ -1228,6 +1253,8 @@ def summary_text(PW, day=None):
          + (f"\n🗓 Торги выходного дня ({WD_RU[wd]}): цены — сессии выходного дня; сигналы выходных "
             + ("в учёте" if WEEKEND_LIVE else "только для наблюдения") + "." if wd >= 5 else "")]
     C = _cap(PW)
+    if models_missing():
+        L.append("⚠️ <b>Модели аномалий не найдены</b> (" + ", ".join(models_missing()) + ") — прогноз и сигналы S1/F4/F2 сейчас не строятся.")
     pn = pnl_state(PW, st, _v3(), day)
     L.append(f"\n💰 <b>Портфель в цифрах</b> (капитал {f'{C:,.0f}'.replace(',', ' ')} ₽): за день <b>{_rub(pn['day'] * C)}</b> ({pn['day']:+.2%}) — "
              f"сборная {_rub(pn['day_sb'] * C)}, v3 {_rub(pn['day_v3'] * C)}; с начала <b>{_rub(pn['tot'] * C)}</b> ({pn['tot']:+.2%}) — "
