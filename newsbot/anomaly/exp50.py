@@ -7,9 +7,11 @@
     при проскальзывании ×1 / ×1,5 / ×2; в смеси со сборной (v3 ×0,5 и ×1).
 (3) Устойчивость к пути: v3 при проскальзывании ×0,8 / ×0,9 / ×1,1 / ×1,2 и со стартом в разные месяцы 2019 г. (окно оценки — с 2020-07-01).
 (4) Жёсткий потолок 150%: в какие дни урезается v3 при ×1 (по годам, 2022 или спокойные), что v3 делала в эти дни и 20 дней после.
-(5) Историческая оценка проскальзывания v3 по ALGOPACK (2020–2026): вход/выход по открытию → издержки стороны = половина спреда
-    (obstats, среднее первых трёх 5-мин баров дня) + сдвиг средневзвешенной по обороту цены первых трёх баров от цены открытия дня
-    против направления сделки; сравнение с модельным проскальзыванием v3 (0,05/0,1/0,2% по обороту) — по модулям.
+(5) Историческая оценка проскальзывания v3 по ALGOPACK (2020–2026), три способа входа/выхода по открытию: A — аукцион открытия
+    (цена открытия), B — сразу после открытия по рынку (половина спреда первого 5-мин бара), C — в первые 15 минут (половина спреда +
+    движение средней цены первых трёх баров от цены открытия против сделки); сравнение с моделью v3 (0,05/0,1/0,2% по обороту), по модулям.
+    Ориентир — первая сделка дня ALGOPACK; дни, где цена открытия дневного ряда расходится с ней > 2%, отбрасываются (ошибка данных, №50).
+    EXP50_ONLY=slip — только этот пункт (№50б).
 Данные и сделки сборной — как в №48/49 (exp45.load_full). Не является индивидуальной инвестиционной рекомендацией.
 """
 import concurrent.futures as cf
@@ -147,11 +149,12 @@ def slip_estimate(V, Dd, token):
         h, l_, c, v = n(b, "pr_high"), n(b, "pr_low"), n(b, "pr_close"), n(b, "val")
         typ = (h + l_ + c) / 3
         vw = float((typ * v).sum() / v.sum()) if v.sum() > 0 else float(typ.mean())
-        sp = np.nan
+        sp = sp1 = np.nan
         if not ob.empty and "spread_bbo" in ob.columns:
             ob = ob.assign(tt=ob.tradetime.astype(str).str[:5]).sort_values("tt")
-            sp = float(pd.to_numeric(ob.spread_bbo, errors="coerce").head(3).mean())
-        return k, dict(vw=vw, sp=sp, t0=str(b.tt.iloc[0]), o5=float(n(b, "pr_open").iloc[0]))
+            spv = pd.to_numeric(ob.spread_bbo, errors="coerce")
+            sp, sp1 = float(spv.head(3).mean()), float(spv.iloc[0])
+        return k, dict(vw=vw, sp=sp, sp1=sp1, t0=str(b.tt.iloc[0]), o5=float(n(b, "pr_open").iloc[0]))
     got = {}
     with cf.ThreadPoolExecutor(int(os.environ.get("EXP_A5_WORKERS", "8"))) as ex:
         for k, r in ex.map(one, keys):
@@ -159,34 +162,57 @@ def slip_estimate(V, Dd, token):
                 got[k] = r
     log(f"  получено бумаго-дней ALGOPACK: {len(got)} из {len(keys)}")
     opens = {t: {r[0][:10]: float(r[1]) for r in rows} for t, rows in Dd.items()}
-    rows = []
+    rows, bad_open, bad_sp = [], 0, 0
     for t, d, side, fam, kind in need:
         g = got.get((t, d))
         o = opens.get(t, {}).get(d)
-        if not g or not o or not (g["sp"] == g["sp"]) or g["sp"] < 0 or g["sp"] > 2000:
+        if not g or not o or not g["o5"] > 0:
+            continue
+        if not (g["sp"] == g["sp"]) or not (0 <= g["sp"] <= 2000) or not (g["sp1"] == g["sp1"]) or not (0 <= g["sp1"] <= 2000):
+            bad_sp += 1
+            continue
+        mis = abs(g["o5"] / o - 1)
+        if mis > 0.02:                # цена открытия дневного ряда ≠ первой сделке дня (сплит/единицы/склейка) — ошибка данных
+            bad_open += 1
             continue
         av = turn[t].asof(pd.Timestamp(d)) if t in turn and len(turn[t]) else np.nan
         model = 0.0005 if av >= 1e9 else 0.001 if av >= 2e8 else 0.002
-        half = g["sp"] / 1e4 / 2
-        drift = side * (g["vw"] / o - 1)
-        rows.append(dict(t=t, d=d, fam=fam, kind=kind, half=half, drift=drift, cost=half + drift, model=model, gap=abs(g["o5"] / o - 1)))
+        drift = side * (g["vw"] / g["o5"] - 1)       # от цены открытия (первой сделки дня = аукцион) до средней цены первых 15 мин
+        rows.append(dict(t=t, d=d, fam=fam, kind=kind, model=model, mis=mis,
+                         A=side * (g["o5"] / o - 1),              # аукцион открытия: исполнение по цене открытия
+                         B=g["sp1"] / 1e4 / 2,                    # сразу после открытия по рынку: половина спреда первого бара
+                         half=g["sp"] / 1e4 / 2, drift=drift,
+                         C=g["sp"] / 1e4 / 2 + drift))            # в первые 15 минут: половина спреда + движение цены
     df = pd.DataFrame(rows)
+    log(f"  отброшено: несовпадение цены открытия > 2% — {bad_open}, нет/сбой спреда — {bad_sp}; в расчёте сторон {len(df)}")
     if df.empty:
         log("  нет данных для оценки проскальзывания")
         return {}
+    out_ = int((df.drift.abs() > 0.05).sum())
+    log(f"  выбросы |движение за 15 мин| > 5%: {out_} — исключены из средних «C» (в медианах остаются)")
+
+    def st(x):
+        x = x.dropna()
+        lo, hi = x.quantile(0.05), x.quantile(0.95)
+        return x.median(), x[(x >= lo) & (x <= hi)].mean(), x.quantile(0.9)
     res = {}
     for nm, g in [("все", df)] + [(NAMES[f], df[df.fam == f]) for f in ("mom", "pull", "sbrk")] + [("входы", df[df.kind == "вход"]), ("выходы", df[df.kind == "выход"])]:
         if g.empty:
             continue
-        k = g.cost.mean() / g.model.mean() if g.model.mean() else np.nan
-        log(f"  {nm}: сторон {len(g)}; половина спреда {g.half.mean():.3%} (медиана {g.half.median():.3%}); сдвиг цены первых 15 мин против сделки {g.drift.mean():+.3%} "
-            f"(медиана {g.drift.median():+.3%}); итого на сторону {g.cost.mean():.3%} (медиана {g.cost.median():.3%}, 90-й процентиль {g.cost.quantile(0.9):.3%}); "
-            f"модель {g.model.mean():.3%} → множитель ≈ ×{k:.1f}; первая 5-мин цена ≠ открытию дня > 0,5% у {np.mean(g.gap > 0.005):.0%}")
-        res[nm] = dict(n=int(len(g)), half=float(g.half.mean()), drift=float(g.drift.mean()), cost=float(g.cost.mean()),
-                       cost_med=float(g.cost.median()), model=float(g.model.mean()), mult=float(k))
-    by_y = df.groupby(df.d.str[:4]).apply(lambda g: g.cost.mean() / g.model.mean())
-    log("  множитель по годам: " + ", ".join(f"{y}: ×{v:.1f}" for y, v in by_y.items()))
-    res["по годам"] = {y: float(v) for y, v in by_y.items()}
+        gc = g[g.drift.abs() <= 0.05]
+        m = g.model.mean()
+        r = {"n": int(len(g)), "model": float(m)}
+        parts = []
+        for key, lab, x in (("A", "аукцион открытия", g.A), ("B", "сразу по рынку (½ спреда)", g.B), ("half", "½ спреда, 15 мин", g.half),
+                            ("drift", "движение цены 15 мин", gc.drift), ("C", "в первые 15 мин (½ спреда + движение)", gc.C)):
+            med, tm, p90 = st(x)
+            r[key] = dict(med=float(med), tmean=float(tm), p90=float(p90), mult_med=float(med / m), mult_t=float(tm / m))
+            parts.append(f"{lab}: медиана {med:+.3%}, средняя без 5% хвостов {tm:+.3%}, p90 {p90:+.3%} → ×{med / m:.1f} / ×{tm / m:.1f}")
+        log(f"  {nm} (сторон {len(g)}, модель {m:.3%} на сторону):\n     " + "\n     ".join(parts))
+        res[nm] = r
+    by_y = {y: (float(g.B.median() / g.model.mean()), float(g[g.drift.abs() <= 0.05].C.median() / g.model.mean())) for y, g in df.groupby(df.d.str[:4])}
+    log("  по годам, множитель (сразу по рынку / в первые 15 мин, медианы): " + ", ".join(f"{y}: ×{a:.1f} / ×{b:.1f}" for y, (a, b) in by_y.items()))
+    res["по годам"] = by_y
     return res
 
 
@@ -201,6 +227,13 @@ def main():
     IX = TR.load_series("d", ["IMOEX"], "2012-01-01", index=("IMOEX",)).get("IMOEX", [])
     p_in, sec = v3_input(Dd, IX)
     log(f"бумаг для v3 {len(sec)}; {round(time.time() - t0)} с")
+    if os.environ.get("EXP50_ONLY") == "slip":     # №50б: только пересчёт проскальзывания
+        V1 = v3(p_in, "full1", slip=1)
+        log("===== (5б) Историческая оценка проскальзывания v3 (ALGOPACK), три способа входа =====")
+        rep["проскальзывание"] = slip_estimate(V1, Dd, (os.environ.get("ALGOPACK_TOKEN") or "").strip())
+        json.dump(rep, open(os.path.join(TR.MODELS, "exp50_report.json"), "w"), ensure_ascii=False, indent=1, default=str)
+        log("===== ИТОГ ПРОВЕРКИ №50б =====", round(time.time() - t0), "с")
+        return
     V = {sk: v3(p_in, f"full{sk}", slip=sk) for sk in (1, 1.5, 2)}
     # (1)
     log("===== (1) Импульс по годам внутри полной v3 =====")
