@@ -1,0 +1,49 @@
+name: "Еженедельная копия состояния ботов (виртуальный счёт, журнал, настройки)"
+
+# Копия кэшей newsbot-state и channel-state (paper_anom.json, newsbot.json, paywall.json и др.) как артефакт на 90 дней —
+# защита живого периода от потери кэша (кэш GitHub удаляется через 7 дней без обращений и при переполнении).
+on:
+  schedule:
+    - cron: "41 17 * * 0"   # воскресенье 20:41 МСК
+  workflow_dispatch:
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Состояние новостного бота
+        uses: actions/cache/restore@v4
+        with:
+          path: newsbot-state
+          key: newsbot-state-${{ github.run_id }}
+          restore-keys: newsbot-state-
+      - name: Состояние паблика и бота идей
+        uses: actions/cache/restore@v4
+        with:
+          path: channel-state
+          key: channel-state-${{ github.run_id }}
+          restore-keys: channel-state-
+      - name: Опись
+        run: |
+          date -u
+          for d in newsbot-state channel-state; do
+            echo "== $d"; [ -d "$d" ] && find "$d" -maxdepth 2 -type f -printf "%8s  %TY-%Tm-%Td %TH:%TM  %p\n" | sort -k4 | head -100 || echo "нет"
+          done
+          f=$(find . -name paper_anom.json | head -1)
+          [ -n "$f" ] && python3 - "$f" <<'EOF'
+          import json, sys
+          st = json.load(open(sys.argv[1], encoding="utf-8"))
+          tr = st.get("trades") or []
+          s1 = [x for x in tr if x.get("strat", "S1") == "S1" and x.get("entry")]
+          print("сделок в журнале:", len(tr), "| S1 исполнено:", len(s1), "| по минимуму:", sum(1 for x in s1 if x.get("fill") == "минимум"),
+                "| по снимку:", sum(1 for x in s1 if x.get("fill") == "снимок"), "| открытых лимитов:", len(st.get("orders") or []))
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: state-${{ github.run_id }}
+          path: |
+            newsbot-state
+            channel-state
+          retention-days: 90
+          if-no-files-found: warn
