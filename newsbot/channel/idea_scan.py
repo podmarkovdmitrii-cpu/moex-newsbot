@@ -126,6 +126,8 @@ def _build_sizes(st, inlim=None):
 
 PER_TICKER_SINCE = os.environ.get("PER_TICKER_SINCE", "2026-11-25")   # аудит B1-1: с этой даты — одна позиция на бумагу
 AUDIT47_SINCE = os.environ.get("AUDIT47_SINCE", "2026-11-28")   # аудит №47: просадка −20% — сигнал без автостопа; лимит S1 — по минимуму цены; дата = день загрузки кода на GitHub
+V3_HARD_CAP = os.environ.get("V3_HARD_CAP", "1") != "0"   # №48–50: общий потолок 150% жёсткий и для входов v3 (новая позиция v3 урезается до остатка)
+V3CAP_SINCE = os.environ.get("V3CAP_SINCE", "2026-11-29")
 RULE_EXTRA = []   # будущие смены правил: ("ГГГГ-ММ-ДД", "ключ", "значение") — добавлять сюда, не переписывая прошлые
 
 
@@ -133,7 +135,8 @@ def rule_table():
     """Таблица смен правил портфеля: (дата начала, правило, значение). Пустая дата — с начала счёта."""
     return [("", "sizing", "initial"), ("", "per_ticker", "any"), ("", "ks_dd", "halt"), ("", "s1_fill", "snapshot"),
             (SIZING_SINCE, "sizing", "current"), (PER_TICKER_SINCE, "per_ticker", "one"),
-            (AUDIT47_SINCE, "ks_dd", "alert"), (AUDIT47_SINCE, "s1_fill", "low")] + list(RULE_EXTRA)
+            (AUDIT47_SINCE, "ks_dd", "alert"), (AUDIT47_SINCE, "s1_fill", "low"),
+            ("", "v3_cap", "soft"), (V3CAP_SINCE, "v3_cap", "hard" if V3_HARD_CAP else "soft")] + list(RULE_EXTRA)
 
 
 def rules_at(day):
@@ -187,9 +190,36 @@ def _v3():
     return js
 
 
+def _v3_key(o):
+    return f"open:{o['t']}@{o['d0']}"
+
+
+def _v3_fit(o):
+    """Доля позиции v3, взятая на счёт (жёсткий потолок 150%): 1 — целиком; < 1 — урезана при входе."""
+    rec = ((_M.get("PW_S") or {}).get("v3_fit") or {}).get(_v3_key(o))
+    return float(rec["fit"]) if rec else 1.0
+
+
 def _v3_load(js=None):
     js = js if js is not None else _v3()
-    return sum(abs(float(o.get("w") or 0)) for o in (js or {}).get("open") or [])
+    return sum(abs(float(o.get("w") or 0)) * _v3_fit(o) for o in (js or {}).get("open") or [])
+
+
+def _v3_fit_adj(PW, js):
+    """Поправка результата v3 на урезанные позиции: −(1 − доля) × вес при входе × результат позиции (открытой или закрытой)."""
+    fits = PW.S.get("v3_fit") or {}
+    if not fits:
+        return 0.0
+    now = {_v3_key(o): float(o.get("pnl") or 0) for o in (js or {}).get("open") or []}
+    done = {f"open:{x['t']}@{x['d0']}": float(x.get("ret") or 0) for x in (js or {}).get("recent") or [] if x.get("d1")}
+    adj = 0.0
+    for k, rec in fits.items():
+        if k in now:
+            rec["r"] = now[k]
+        elif k in done:
+            rec["r"], rec["closed"] = done[k], True
+        adj += (1 - float(rec["fit"])) * float(rec["w0"]) * float(rec.get("r") or 0)
+    return adj
 
 
 def _prev_wd_str(day):
@@ -206,6 +236,7 @@ def _v3_part(PW):
         return float((PW.S.get("v3_last") or 0.0))
     base = PW.S.setdefault("v3_base", {"day": time.strftime("%Y-%m-%d", msk()), "eq": float(js["equity"])})
     v = (float(js["equity"]) / max(1.0, float(base["eq"])) - 1) * float(js.get("scale") or 0.5)
+    v -= _v3_fit_adj(PW, js)
     PW.S["v3_last"] = v
     return v
 
@@ -1362,7 +1393,8 @@ def _v3_open_line(PW, o):
     side = "покупка" if o.get("side", 1) > 0 else "шорт"
     return (f"• v3 {html.escape(PW.tlabel(o['t']))} ({side}, {V3_MODS.get(o.get('fam'), o.get('fam') or '').split(' — ')[0]}): вход {_fmt(float(o['entry']))} ({o.get('d0')}), "
             f"сейчас {_fmt(float(o['last']))} ({float(o.get('pnl') or 0):+.1%}); стоп {_fmt(float(o['stop']))}; "
-            + (f"цель {_fmt(float(o['take']))}; " if o.get("take") else "без цели; ") + f"{float(o.get('w') or 0):.0%} капитала")
+            + (f"цель {_fmt(float(o['take']))}; " if o.get("take") else "без цели; ") + f"{float(o.get('w') or 0) * _v3_fit(o):.0%} капитала"
+            + (" (урезана потолком)" if _v3_fit(o) < 1 else ""))
 
 
 def _v3_events(PW, admin, st):
@@ -1381,10 +1413,21 @@ def _v3_events(PW, admin, st):
         if first:
             continue
         side = "Покупка" if o.get("side", 1) > 0 else "Шорт"
+        cap_ = ""
+        if V3_HARD_CAP and (o.get("d0") or "") >= V3CAP_SINCE:
+            _ctx(PW)
+            w_ = abs(float(o.get("w") or 0))
+            load_wo = book(st)[1] - w_ * _v3_fit(o)
+            if w_ > 0 and load_wo + w_ > LOAD_CAP + 1e-9:
+                fit = max(0.0, (LOAD_CAP - load_wo) / w_)
+                PW.S.setdefault("v3_fit", {})[k] = {"fit": round(fit, 4), "w0": w_, "t": o["t"], "d0": o.get("d0"), "r": 0.0}
+                cap_ = (f"⚠️ <b>Потолок загрузки {LOAD_CAP:.0%}</b>: без этой позиции загрузка {load_wo:.0%} — "
+                        + (f"вход v3 <b>не брать</b> (вне лимита); модель учитывает сделку виртуально.\n" if fit <= 0
+                           else f"взять <b>{w_ * fit:.0%}</b> капитала вместо {w_:.0%} (влезает {fit:.0%} позиции).\n"))
         rs_ = risk_state(PW, st)
         halt_ = (f"🛑 <b>Действует аварийная остановка</b> ({html.escape(rs_['why'])}) — по правилам вход v3 не берётся; модель v3 учитывает сделку "
                  "только виртуально.\n") if rs_["halted"] and (PW.S.get("ks") or {}).get("dd_halt") else ""
-        PW.say(admin, halt_ + f"🔷 <b>v3 · {side} · {html.escape(PW.tlabel(o['t']))}</b> — открыта {o.get('d0')} (вход на открытии)\n"
+        PW.say(admin, halt_ + cap_ + f"🔷 <b>v3 · {side} · {html.escape(PW.tlabel(o['t']))}</b> — открыта {o.get('d0')} (вход на открытии)\n"
                       f"Вход {_fmt(float(o['entry']))} · стоп <b>{_fmt(float(o['stop']))}</b> (−3%) · "
                       + (f"цель <b>{_fmt(float(o['take']))}</b>" if o.get("take") else "без цели (выход по стопу/безубытку или ротации)") + "\n"
                       f"Правило выхода: {V3_MODS.get(o.get('fam'), '')}\n"
@@ -1400,7 +1443,10 @@ def _v3_events(PW, admin, st):
             continue
         PW.say(admin, f"{'✅' if float(x.get('pnl') or x.get('ret') or 0) >= 0 else '⛔️'} <b>v3 · закрыта · {html.escape(PW.tlabel(x['t']))}</b> — {html.escape(str(x.get('reason') or ''))}\n"
                       + (f"Вход {_fmt(float(x['entry']))} ({x['d0']}) → выход {_fmt(float(x['exit']))} ({x['d1']}), " if x.get("entry") and x.get("exit") else f"{x['d0']} → {x['d1']}, ")
-                      + f"держали {x.get('days', '?')} дн.\nРезультат {float(x.get('ret') or 0):+.2%} по цене, {float(x.get('r') or 0):+.2f}R\n{_load_line(st)}\n\n"
+                      + f"держали {x.get('days', '?')} дн.\nРезультат {float(x.get('ret') or 0):+.2%} по цене, {float(x.get('r') or 0):+.2f}R\n"
+                      + (f"Позиция была урезана потолком загрузки: на счёте {fr_['fit']:.0%} позиции ({fr_['fit'] * float(fr_['w0']):.0%} капитала вместо {float(fr_['w0']):.0%}).\n"
+                         if (fr_ := (PW.S.get("v3_fit") or {}).get(f"open:{x['t']}@{x['d0']}")) else "")
+                      + f"{_load_line(st)}\n\n"
                         "<i>Вторая стратегия (v3). Не является индивидуальной инвестиционной рекомендацией.</i>")
     PW.S["v3_init"] = True
     for k in [k for k, v in seen.items() if time.time() - v > 400 * 86400]:
