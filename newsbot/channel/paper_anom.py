@@ -146,12 +146,7 @@ def scan(md, ixc, now, feats, ctx=None):
     changed = False
     # 0а) аудит B2-3: смена тикера на открытой позиции (переименование, редомициляция/конвертация с новым тикером) — словарь
     #     переименований новостного бота nlp.js; позиция продолжает учитываться под новым тикером, цены не меняются
-    ren = _renames()
-    for x in st["trades"] + st["orders"]:
-        if not x.get("exit") and x["t"] not in px and ren.get(x["t"]) in px:
-            x["t_old"], x["t"] = x["t"], ren[x["t"]]
-            changed = True
-            log(f"виртуальный счёт: {x['t_old']} → {x['t']} (смена тикера), позиция учитывается под новым тикером")
+    changed = _apply_renames(st, px, _renames()) or changed
     # 0) аудит B2-2: сплит/консолидация на открытой позиции или заявке — цена к последней известной (или к цене входа) скачком
     #    больше чем в 3,5 раза (как common.adjust_splits в исследованиях) → цены позиции пересчитываются, сделка помечается
     lpx = st.get("last_px") or {}
@@ -311,6 +306,43 @@ def _renames():
         return {k: v for k, v in _re.findall(r"(\w+): '(\w+)'", m.group(1))} if m else {}
     except Exception:  # noqa: BLE001
         return {}
+
+
+# аудит P2-2: коэффициент обмена при смене тикера (новая цена ≈ старая × k); из склейки исследований (stitch_renamed, «масштаб»)
+RENAME_K = {"AGRO": 0.2}
+
+
+def _apply_renames(st, px, ren):
+    """Смена тикера на открытой позиции/заявке. Цена нового тикера к последней цене старого: в пределах ±25% — обмен 1:1;
+    близко (±10%) к известному коэффициенту RENAME_K — цены позиции пересчитываются; иначе — пометка «требует решения»
+    (раньше всегда 1:1 — при обмене 1:2…1:3 получался ложный результат −50…−67%). → True, если что-то изменилось."""
+    lpx = st.setdefault("last_px", {})
+    changed = False
+    for x in st["trades"] + st["orders"]:
+        if x.get("exit") or x["t"] in px or ren.get(x["t"]) not in px:
+            continue
+        old, new = x["t"], ren[x["t"]]
+        x["t_old"], x["t"] = old, new
+        changed = True
+        ref = lpx.get(old) or x.get("entry") or x.get("limit")
+        cur = float(px[new]["LAST"])
+        rr = cur / float(ref) if ref else 1.0
+        k = RENAME_K.get(old)
+        if abs(rr - 1) <= 0.25:
+            log(f"виртуальный счёт: {old} → {new} (смена тикера, обмен 1:1), позиция учитывается под новым тикером")
+            continue
+        if k and abs(rr / k - 1) <= 0.10:
+            for f in ("entry", "tp", "limit", "p0", "prev"):
+                if x.get(f):
+                    x[f] = round(float(x[f]) * k, 6)
+            x["rename_k"] = k
+            log(f"виртуальный счёт: {old} → {new} (смена тикера, коэффициент {k:g}) — цены позиции пересчитаны")
+        else:
+            x["rename_check"] = round(rr, 4)
+            log(f"виртуальный счёт: {old} → {new} — цена нового тикера ×{rr:.2f} к последней цене старого, коэффициент неизвестен — "
+                "цены не пересчитаны, требует решения (сверить с брокером, /remove или ручная правка)")
+        lpx[new] = cur      # шаг 0 (сплит) дальше сравнивает с ценой нового тикера и не обрабатывает этот скачок второй раз
+    return changed
 
 
 def _close(tr, price, why, day):

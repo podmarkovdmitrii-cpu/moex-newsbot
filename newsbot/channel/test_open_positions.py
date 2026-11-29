@@ -95,3 +95,20 @@ md2 = [dict(SECID="LIMT", LAST=104.0, PREVPRICE=100.0, LASTTOPREVPRICE=4.0)]
 st = run({"orders": [dict(o)], "trades": [], "seen": {}}, md2, dt.datetime(2026, 11, 25, 12, 0))
 assert st["trades"][0]["fill"] == "снимок"
 print("№47 OK: лимит S1 исполняется по минимуму цены с момента выставления (как биржевая заявка); строгий режим — только по снимку")
+
+# ---- аудит P2-2: смена тикера с коэффициентом; «одна позиция на бумагу» видит позицию под новым тикером
+st_r = {"trades": [dict(strat="F4", t="AGRO", day="2026-11-20", entry=1000.0, tp=1100.0, last_day="2026-12-18"),
+                   dict(strat="F4", t="CIAN", day="2026-11-20", entry=500.0, last_day="2026-12-18"),
+                   dict(strat="F4", t="HHRU", day="2026-11-20", entry=3000.0, last_day="2026-12-18")],
+        "orders": [], "last_px": {"AGRO": 1000.0, "CIAN": 500.0, "HHRU": 3000.0}}
+px_r = {"RAGR": {"LAST": 207.0}, "CNRU": {"LAST": 510.0}, "HEAD": {"LAST": 1500.0}}
+assert PA._apply_renames(st_r, px_r, {"AGRO": "RAGR", "CIAN": "CNRU", "HHRU": "HEAD"})
+a, c, h = st_r["trades"]
+assert a["t"] == "RAGR" and abs(a["entry"] - 200.0) < 1e-9 and abs(a["tp"] - 220.0) < 1e-9 and a["rename_k"] == 0.2, a    # известный коэффициент
+assert c["t"] == "CNRU" and c["entry"] == 500.0 and "rename_check" not in c, c                                            # 1:1
+assert h["t"] == "HEAD" and h["entry"] == 3000.0 and abs(h["rename_check"] - 0.5) < 1e-9, h                              # неизвестный ×0,5 — не 1:1 молча
+assert st_r["last_px"]["RAGR"] == 207.0 and st_r["last_px"]["HEAD"] == 1500.0
+I._M["inlim"], I._M["inlim_since"] = {}, "2099-01-01"
+held = I._held(dict(st_r, trades=[dict(x, top=True) for x in st_r["trades"]]), "2026-11-30")
+assert "RAGR" in held and "AGRO" not in held, held                                                                        # B1-1 после смены тикера
+print("смена тикера OK: коэффициент 0,2 пересчитан, 1:1 без изменений, неизвестный ×0,5 — «требует решения»; одна позиция — по новому тикеру")
