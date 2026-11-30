@@ -1,0 +1,46 @@
+name: "Аудит партия 3 — от какой цены считается ход S1/F4/F2 (только чтение)"
+
+# Часы в рядах исследований, prev живого счёта против цен вчера, последняя часовая свеча против официального закрытия.
+# Кэши только читаются, ничего не сохраняется, бот не затрагивается. Не является индивидуальной инвестиционной рекомендацией.
+on:
+  workflow_dispatch:
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Библиотеки
+        run: pip install --quiet pandas numpy matplotlib
+      - name: Сертификаты НУЦ Минцифры (iss.moex.com)
+        run: |
+          for f in russian_trusted_root_ca_pem.crt russian_trusted_sub_ca_pem.crt; do
+            curl -sSfL --max-time 30 "https://gu-st.ru/content/lending/$f" >> "$RUNNER_TEMP/ru_ca.pem" && echo >> "$RUNNER_TEMP/ru_ca.pem"
+          done
+      - name: Ряды исследований — только чтение
+        uses: actions/cache/restore@v4
+        with:
+          path: anomaly-data
+          key: anomaly-data-${{ github.run_id }}
+          restore-keys: anomaly-data-
+      - name: Состояние бота — только чтение
+        uses: actions/cache/restore@v4
+        with:
+          path: newsbot-state
+          key: newsbot-state-${{ github.run_id }}
+          restore-keys: newsbot-state-
+      - name: Состояние канала — только чтение
+        uses: actions/cache/restore@v4
+        with:
+          path: channel-state
+          key: channel-state-${{ github.run_id }}
+          restore-keys: channel-state-
+      - name: Замер
+        env:
+          RU_CA: ${{ runner.temp }}/ru_ca.pem
+          ANOM_DATA: ${{ github.workspace }}/anomaly-data
+        run: python newsbot/anomaly/sess_scan.py
