@@ -298,6 +298,13 @@ def scan(md, ixc, now, feats, ctx=None):
             # F4 / F2: модель-фильтр, покупка сразу
             key = "F2" if s > 0 else "F4"
             rec = flt.get(key)
+            ts_ = str(r.get("TRADINGSTATUS") or "T").upper()
+            if rec and ts_ != "T":                    # аудит, строка 44а: торгов нет (пауза, остановка) — «покупка сразу» по LAST невозможна
+                if st.setdefault("halt_skip", {}).get(f"{key}:{t}") != today:
+                    st["halt_skip"][f"{key}:{t}"] = today
+                    changed = True
+                    log(f"виртуальный счёт {key}: {t} — статус торгов ISS {ts_} (не «T»), покупка сразу невозможна, сигнал не берётся")
+                rec = None
             if rec:
                 try:
                     feat, mv = _features(t, s, r, f, now, ixc, exc, thr, st, ctx)

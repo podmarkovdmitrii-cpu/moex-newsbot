@@ -670,6 +670,7 @@ def _signals(PW, st, day, admin, allowed):
         held = _held(st, day, exclude=key)
         dup = held.get(x["t"])
         why_out = f"потолок загрузки счёта {LOAD_CAP:.0%} достигнут (сейчас {load_now:.0%})"
+        why_code = "ok" if fits else "cap"            # аудит, строка 47: код причины «вне лимита» хранится рядом с inlim
         if load_now > LOAD_CAP + 1e-9:
             why_out = (f"загрузка счёта {load_now:.0%} — выше потолка {LOAD_CAP:.0%} из-за позиций, открытых до его введения; "
                        "новые сигналы временно не принимаются")
@@ -677,20 +678,26 @@ def _signals(PW, st, day, admin, allowed):
             op_now, _ = book(st)
             n_f2 = sum(1 for z in op_now if z.get("strat") == "F2")
             if load_now + WEIGHT["F2"] > F2_LOAD_MAX + 1e-9:
+                why_code = "f2_load"
                 fits, why_out = False, f"F2 берётся только при загрузке до {F2_LOAD_MAX:.0%} (сейчас {load_now:.0%}) — место оставлено для S1 и F4"
             elif n_f2 >= F2_MAX_OPEN:
+                why_code = "f2_open"
                 fits, why_out = False, f"уже открыто {n_f2} сделок F2 (максимум {F2_MAX_OPEN}) — место оставлено для S1 и F4"
         if dup and fits:     # аудит B1-1: правило «по бумаге уже есть позиция в любой стратегии — сигнал не берётся»
+            why_code = "dup"
             fits, why_out = False, (f"по этой бумаге уже есть позиция ({dup}) — по правилам одна позиция на бумагу, "
                                     "без докупки и усреднения")
         if x.get("wkd") and not WEEKEND_LIVE and fits:
+            why_code = "wkd"
             fits, why_out = False, ("торги выходного дня — по правилам только наблюдение: на истории стратегия проверялась на будних сессиях, "
                                     "ликвидность в выходные ниже (WEEKEND_LIVE=1 — брать в учёт)")
         g = event_guard(x["t"])
         if g["block"] and fits:
+            why_code = "guard"
             fits, why_out = False, ("событийная защита — по бумаге за последние " + f"{EVENT_DAYS:g} дн. новость о событии, при котором падение "
                                     "не «паника», а переоценка (делистинг, остановка торгов, санкции, изъятие, банкротство); такие сигналы стратегия не берёт")
         inlim[key] = bool(fits and allowed)
+        PW.S.setdefault("inlim_why", {})[key] = why_code if allowed or not fits else "stop"
         em = _emergency(x["t"], 1)
         mv = float(x.get("move") or 0)
         if strat == "S1":
@@ -908,6 +915,18 @@ EV_TY_RU = {"div_rec": "дивиденды", "div_cut": "отказ от див�
             "production_down": "снижение добычи/продаж", "tone+": "позитив", "tone-": "негатив"}
 
 
+NEWS_STALE_H = float(os.environ.get("NEWS_STALE_H", "6"))   # аудит, строка 43: новостной бот обновляет состояние каждые несколько минут
+
+
+def news_age():
+    """Возраст состояния новостного бота (newsbot.json) в часах; None — файла нет."""
+    base = os.environ.get("NEWS_STATE") or os.environ.get("STATE_DIR") or os.path.join(HERE, "..", "state")
+    try:
+        return (time.time() - os.path.getmtime(os.path.join(base, "newsbot.json"))) / 3600
+    except OSError:
+        return None
+
+
 def _news_clusters(t, days=EVENT_DAYS):
     base = os.environ.get("NEWS_STATE") or os.environ.get("STATE_DIR") or os.path.join(HERE, "..", "state")
     try:
@@ -935,7 +954,11 @@ def event_guard(t):
     """→ dict(block, hits[(что, кластер)], bg — строка новостного фона, known — есть ли данные новостного бота)."""
     cl = _news_clusters(t)
     if cl is None:
-        return dict(block=False, hits=[], known=False, bg="📰 Новостной фон: нет данных новостного бота (это не «новостей нет»).")
+        return dict(block=False, hits=[], known=False, stale=True,
+                    bg="📰 Новостной фон: нет данных новостного бота (это не «новостей нет»); событийная защита не проверена.")
+    age = news_age()
+    stale = age is not None and age > NEWS_STALE_H
+    asof = time.strftime("%d.%m %H:%M", time.gmtime(time.time() - (age or 0) * 3600 + MSK))
     hits = []
     for c in cl:
         for nm, rx in EV_BLOCK:
@@ -951,7 +974,8 @@ def event_guard(t):
         conf = sum(1 for c in cl if c["n"] >= 2 or c["official"])
         bg = (f"📰 Новостной фон за {EVENT_DAYS:g} дн.: {len(cl)} сюжет(ов) — " + ", ".join(f"{k} {v}" for k, v in sorted(tys.items(), key=lambda z: -z[1])[:4])
               + f"; подтверждено ≥2 источниками или официально: {conf}. Справочно — на вход не влияет.")
-    return dict(block=bool(hits) and EVENT_GUARD, hits=hits, known=True, bg=bg)
+    bg += (f" ⚠️ Данные новостного бота от {asof} — устарели, событийная защита проверена не полностью." if stale else f" (данные на {asof})")
+    return dict(block=bool(hits) and EVENT_GUARD, hits=hits, known=not stale, stale=stale, bg=bg)
 
 
 def _guard_text(g):
@@ -1034,6 +1058,20 @@ def models_missing():
     return [f for f in MODEL_FILES if not os.path.exists(os.path.join(base, f))]
 
 
+def news_check(PW, admin):
+    """Аудит, строка 43: одно предупреждение за цикл, если состояния новостного бота нет или оно старше NEWS_STALE_H часов —
+    событийная защита без данных молча пропускает всё (тихая деградация)."""
+    age = news_age()
+    bad = age is None or age > NEWS_STALE_H
+    _M["news_stale"] = bad
+    if bad and not _M.get("news_warned"):
+        _M["news_warned"] = True
+        PW.say(admin, "⚠️ <b>Событийная защита без свежих данных</b>: " + ("нет состояния новостного бота (newsbot.json)." if age is None
+                      else f"состояние новостного бота обновлялось {age:.0f} ч назад.") + "\nСигналы S1/F4/F2 проверяются на делистинг, остановку "
+                      "торгов, санкции и т.п. только по новостям — пока данных нет, защита их не видит. Проверьте запуск «Новостной бот».")
+    return bad
+
+
 def models_check(PW, admin):
     """Одно предупреждение администратору за цикл бота (процесс), если моделей нет; 29.11.2026 бот 17 часов работал без моделей молча."""
     miss = models_missing()
@@ -1066,6 +1104,7 @@ def intraday(PW):
     allowed = guard(PW, admin)
     try:
         models_check(PW, admin)
+        news_check(PW, admin)
     except Exception as e:  # noqa: BLE001
         log("модели:", e)
     if (t.tm_wday < 5 or WEEKEND) and "10:00" <= hm <= "18:50":
