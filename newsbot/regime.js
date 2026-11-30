@@ -470,7 +470,7 @@
       if (ps.side > 0) cash += notional - fee; else cash -= notional + fee;
       commPaid += fee;
       const pnl = ps.side * (px - ps.entry) * ps.qty - ps.fees - fee - ps.carry + (ps.divs || 0);
-      trades.push({ t: ps.t, side: ps.side, fam: ps.fam, mod: ps.m.k, reg: ps.reg, d0: ps.d0, d1: D.days[i], i0: ps.i0, i1: i, entry: ps.entry, exit: px, qty: ps.qty,
+      trades.push({ t: ps.t, side: ps.side, fam: ps.fam, mod: ps.m.k, slip: ps.slip, reg: ps.reg, d0: ps.d0, d1: D.days[i], i0: ps.i0, i1: i, entry: ps.entry, exit: px, qty: ps.qty,
         pnl, r: pnl / ps.risk, ret: ps.side * (px / ps.entry - 1), reason, days: i - ps.i0 + 1, open: !!final, why: ps.why, stop0: ps.stop0, take0: ps.take, divs: ps.divs || 0 });
       if (P.pause && !final) { if (pnl < 0) { lossRun++; if (lossRun >= P.pause.k) { pauseUntil = i + P.pause.days; lossRun = 0; } } else lossRun = 0; }
       open.splice(open.indexOf(ps), 1);

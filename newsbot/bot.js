@@ -498,12 +498,12 @@ function writeSignals(S, res, data, today) {
   const out = {
     made: new Date().toISOString(), day: d, today, regime: res.regime, regimeShort: regS, regimeText: REG_RU[res.regime], strategy: STRAT.name, start: S.start,
     equity: last.equity || CAPITAL, capital: CAPITAL, trades: tr.length, wins: tr.filter(x => x.pnl > 0).length,
-    open: r.open.map(p => ({ t: p.t, name: name(p.t), side: p.side, fam: p.fam, d0: p.d0, entry: raw(p.t, p.d0, p.entry), stop: rr(p.t, p.stop), take: p.take ? rr(p.t, p.take) : null, last: rr(p.t, p.last), pnl: p.side * (p.last / p.entry - 1), w: +(V3_SCALE * p.qty * p.last / Math.max(1, last.equity || CAPITAL)).toFixed(4), wModel: +(p.qty * p.last / Math.max(1, last.equity || CAPITAL)).toFixed(4) })),
+    open: r.open.map(p => ({ t: p.t, name: name(p.t), side: p.side, fam: p.fam, d0: p.d0, entry: raw(p.t, p.d0, p.entry), slip: p.slip, stop: rr(p.t, p.stop), take: p.take ? rr(p.t, p.take) : null, last: rr(p.t, p.last), pnl: p.side * (p.last / p.entry - 1), w: +(V3_SCALE * p.qty * p.last / Math.max(1, last.equity || CAPITAL)).toFixed(4), wModel: +(p.qty * p.last / Math.max(1, last.equity || CAPITAL)).toFixed(4) })),
     scale: V3_SCALE, riskPct: STRAT.riskPct * V3_SCALE,
     pend: (r.pendEntries || []).map(q => { const c = D.S[q.t].c[to]; return { t: q.t, name: name(q.t), side: q.side, fam: q.m.fam, why: q.why, entry: rr(q.t, c), stop: rr(q.t, c * (1 - q.side * STRAT.stopPct)), take: q.m.take ? rr(q.t, c * (1 + q.side * q.m.take * STRAT.stopPct)) : null }; }),
     watch: watch.slice(0, 14),
     closed: tr.map(x => [x.t, x.fam, x.d0, x.d1, +x.ret.toFixed(4), Math.round(x.pnl)]),   // для справочной строки «риск v3 по модулям» (худший месяц, серия убытков)
-    recent: tr.slice(-10).map(x => ({ t: x.t, side: x.side, fam: x.fam, d0: x.d0, d1: x.d1, days: x.days, entry: raw(x.t, x.d0, x.entry), exit: raw(x.t, x.d1, x.exit), ret: x.ret, r: x.r, pnl: x.pnl, reason: x.reason })),
+    recent: tr.slice(-10).map(x => ({ t: x.t, side: x.side, fam: x.fam, d0: x.d0, d1: x.d1, days: x.days, entry: raw(x.t, x.d0, x.entry), exit: raw(x.t, x.d1, x.exit), slip: x.slip, ret: x.ret, r: x.r, pnl: x.pnl, reason: x.reason })),
   };
   fs.mkdirSync(STATE_DIR, { recursive: true });
   fs.writeFileSync(path.join(STATE_DIR, 'signals.json'), JSON.stringify(out));
