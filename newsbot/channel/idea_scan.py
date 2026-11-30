@@ -1565,12 +1565,13 @@ def _hm_add(hm, minutes):
 
 
 def _fill_label(px, ref, at, auction=False):
-    """Пометка фактического исполнения v3: «аукцион» — только если указано явно; совпало с моделью; на открытии / в первые 15 минут / опоздание;
+    """Пометка фактического исполнения v3: «аукцион» — только если указано явно; «по цене открытия» (ref — цена без модельного проскальзывания);
+    на открытии / в первые 15 минут / опоздание;
     без времени — «время не указано» (опоздание не ставится)."""
     if auction:
         return "аукцион"
     if ref and abs(px / ref - 1) <= 0.0001:
-        return "совпало с моделью"
+        return "по цене открытия"
     if at and V3_OPEN_HM:
         if at <= _hm_add(V3_OPEN_HM, 1):
             return "на открытии"
@@ -1606,16 +1607,20 @@ def fill_cmd(PW, text):
         side = -int(pos.get("side", 1)) if pos else -1
     if not pos or not ref:
         return f"По {html.escape(t)} нет {'открытой' if kind == 'вход' else 'недавно закрытой'} позиции v3 — исполнение не записано."
-    slip = side * (px / ref - 1)
-    lab = _fill_label(px, ref, at, auction)
-    rec = {"t": t, "px": px, "at": at, "kind": kind, "ref": ref, "slip": round(slip, 6), "fam": pos.get("fam") or "",
+    # аудит, партия 5: цена модели (entry/exit в signals.json) уже включает модельное проскальзывание (regime.run: px = открытие × (1 ± slip)).
+    # Сравниваем с ценой БЕЗ него (открытие или уровень стопа/цели), а издержку модели ms берём по сделке (0,05/0,1/0,2% по обороту).
+    ms = float(pos.get("slip") if pos.get("slip") is not None else V3_MODEL_SLIP)
+    base = ref / (1 + side * ms)
+    slip = side * (px / base - 1)
+    lab = _fill_label(px, base, at, auction)
+    rec = {"t": t, "px": px, "at": at, "kind": kind, "ref": round(base, 6), "ref_model": ref, "ms": ms, "slip": round(slip, 6), "fam": pos.get("fam") or "",
            "d0": pos.get("d0"), "label": lab, "day": time.strftime("%Y-%m-%d", msk()), "ts": int(time.time())}
     F = PW.S.setdefault("v3_fills", [])
     F[:] = [r for r in F if not (r["t"] == t and r["d0"] == rec["d0"] and r["kind"] == kind)] + [rec]
     PW.save()
     return (f"📝 Записано (справочно): v3 {html.escape(PW.tlabel(t))} — {kind} {_fmt(px)}" + (f" в {at}" if at else "")
-            + f"; цена модели {_fmt(ref)} → {slip:+.2%} {'против вас' if slip > 0 else 'в вашу пользу' if slip < 0 else ''} "
-            f"(модель ≈{V3_MODEL_SLIP:.2%}); метка «{lab}». Виртуальный счёт не меняется.")
+            + f"; цена открытия по модели {_fmt(base)} → {slip:+.2%} {'против вас' if slip > 0 else 'в вашу пользу' if slip < 0 else ''} "
+            f"(модель закладывает {ms:.2%}); метка «{lab}». Виртуальный счёт не меняется.")
 
 
 def fills_line():
@@ -1623,6 +1628,11 @@ def fills_line():
     F = (_M.get("PW_S") or {}).get("v3_fills") or []
     if not F:
         return ""
+    old = [r for r in F if "ms" not in r]      # записи до исправления 30.11: от цены с модельным проскальзыванием — не смешиваем
+    F = [r for r in F if "ms" in r]
+    tail = f" Записей до исправления 30.11 (другая точка отсчёта, в расчёт не входят): {len(old)}." if old else ""
+    if not F:
+        return f"Фактическое исполнение v3 (/fill, справочно): новых записей нет.{tail}" if old else ""
     by = {}
     for r in F:
         by.setdefault(r.get("fam") or "?", []).append(r["slip"])
@@ -1632,8 +1642,9 @@ def fills_line():
     parts = [f"{V3_MODS.get(k, k).split(' — ')[0]} {len(v)} ст., {sum(v) / len(v):+.2%}" for k, v in by.items()]
     labs = [f"{k} {len(v)} ст., {sum(v) / len(v):+.2%}" for k, v in sorted(bl.items())]
     avg = sum(r["slip"] for r in F) / len(F)
-    return (f"Фактическое исполнение v3 (/fill, справочно): {len(F)} сторон, среднее проскальзывание {avg:+.2%} на сторону против модели ≈{V3_MODEL_SLIP:.2%} "
-            f"(×{avg / V3_MODEL_SLIP:.1f}); по модулям: " + "; ".join(parts) + "; по способу: " + "; ".join(labs))
+    mavg = sum(float(r["ms"]) for r in F) / len(F)
+    return (f"Фактическое исполнение v3 (/fill, справочно): {len(F)} сторон, среднее проскальзывание от цены открытия {avg:+.2%} на сторону; "
+            f"модель закладывает {mavg:.2%}" + (f" (×{avg / mavg:.1f})" if mavg > 0 else "") + "; по модулям: " + "; ".join(parts) + "; по способу: " + "; ".join(labs) + tail)
 
 
 def _v3_closed(js):

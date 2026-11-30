@@ -101,9 +101,9 @@ print("v3 потолок OK: целиком / урезание до остатк
 I.V3_OPEN_HM = "10:00"   # для теста; в боте по №50в — 07:00
 PW.S, PW.out = {"v3_init": True}, []
 I._ctx(PW)
-v3([dict(t="EEE", d0=day, side=1, entry=100, stop=97, w=0.17, pnl=0.0, fam="mom", last=100),
-    dict(t="FFF", d0=day, side=-1, entry=50, stop=51.5, w=0.17, pnl=0.0, fam="sbrk", last=50)],
-   recent=[dict(t="GGG", d0="2026-11-01", d1=day, side=1, entry=10, exit=11, ret=0.1, fam="pull", reason="Цель")])
+v3([dict(t="EEE", d0=day, side=1, entry=100, stop=97, w=0.17, pnl=0.0, fam="mom", last=100, slip=0.0),
+    dict(t="FFF", d0=day, side=-1, entry=50, stop=51.5, w=0.17, pnl=0.0, fam="sbrk", last=50, slip=0.0)],
+   recent=[dict(t="GGG", d0="2026-11-01", d1=day, side=1, entry=10, exit=11, ret=0.1, fam="pull", reason="Цель", slip=0.0)])
 r1 = I.fill_cmd(PW, "/fill EEE 100,3 10:07")
 r2 = I.fill_cmd(PW, "/fill FFF 50 аукцион")
 r3 = I.fill_cmd(PW, "/fill GGG 10,98 10:40 выход")
@@ -119,14 +119,37 @@ F = {x["t"]: x for x in PW.S["v3_fills"]}
 assert abs(F["FFF"]["slip"] + 0.002) < 1e-6 and F["FFF"]["label"] == "время не указано", F["FFF"]
 I.fill_cmd(PW, "/fill FFF 50")
 F = {x["t"]: x for x in PW.S["v3_fills"]}
-assert F["FFF"]["label"] == "совпало с моделью", F["FFF"]
+assert F["FFF"]["label"] == "по цене открытия", F["FFF"]
 assert abs(F["GGG"]["slip"] - 0.02 / 11) < 1e-5 and F["GGG"]["label"] == "опоздание" and F["GGG"]["kind"] == "выход", F["GGG"]   # продажа ниже цели — против вас
 assert "Виртуальный счёт не меняется" in r1 and "против вас" in r1
 assert "нет открытой" in I.fill_cmd(PW, "/fill ZZZ 1")
 ln = I.fills_line()
-assert "3 сторон" in ln and "опоздание 1 ст." in ln and "совпало с моделью 1 ст." in ln, ln
+assert "3 сторон" in ln and "опоздание 1 ст." in ln and "по цене открытия 1 ст." in ln, ln
 assert not PW.S.get("v3_fit")                       # учёт счёта не тронут
-print("v3 /fill OK: проскальзывание по направлению, метки аукцион / 15 мин / опоздание, выход, строка сводки")
+# аудит, партия 5: цена модели включает модельное проскальзывание — /fill считает от цены открытия без него
+v3([dict(t="HHH", d0=day, side=1, entry=100.1, stop=97, w=0.17, pnl=0.0, fam="mom", last=100, slip=0.001),
+    dict(t="JJJ", d0=day, side=-1, entry=49.95, stop=51.5, w=0.17, pnl=0.0, fam="sbrk", last=50, slip=0.001)])
+I.fill_cmd(PW, "/fill HHH 100 аукцион")
+I.fill_cmd(PW, "/fill JJJ 50 07:00")
+F = {x["t"]: x for x in PW.S["v3_fills"]}
+assert abs(F["HHH"]["slip"]) < 1e-9 and abs(F["HHH"]["ref"] - 100.0) < 1e-6 and F["HHH"]["ms"] == 0.001, F["HHH"]    # аукцион по открытию — 0, а не «−0,1% в вашу пользу»
+assert abs(F["JJJ"]["slip"]) < 1e-9 and F["JJJ"]["label"] == "по цене открытия", F["JJJ"]                            # шорт: открытие 50 — тоже 0
+ln = I.fills_line()
+assert "модель закладывает" in ln, ln
+# выход шорта (покупка): дороже уровня — против вас (+), дешевле — в вашу пользу (−); уровень = цена модели без проскальзывания
+v3([], recent=[dict(t="KKK", d0="2026-11-01", d1=day, side=-1, entry=50, exit=103 * 1.001, ret=-0.06, fam="sbrk", reason="Стоп 3%", slip=0.001)])
+I.fill_cmd(PW, "/fill KKK 103.3 выход")
+F = {x["t"]: x for x in PW.S["v3_fills"]}
+assert abs(F["KKK"]["ref"] - 103.0) < 1e-6 and abs(F["KKK"]["slip"] - (103.3 / 103 - 1)) < 1e-6 and F["KKK"]["slip"] > 0, F["KKK"]
+I.fill_cmd(PW, "/fill KKK 102.9 выход")
+F = {x["t"]: x for x in PW.S["v3_fills"]}
+assert F["KKK"]["slip"] < 0, F["KKK"]
+# записи до исправления (без ms) — помечаются и в расчёт не входят, без пересчёта плоским сдвигом
+PW.S["v3_fills"] = [dict(t="OLD", slip=-0.0006, fam="mom", label="аукцион", kind="вход")]
+I._M["PW_S"] = PW.S
+ln = I.fills_line()
+assert "новых записей нет" in ln and "до исправления" in ln and ": 1." in ln, ln
+print("v3 /fill OK: проскальзывание по направлению, метки аукцион / 15 мин / опоздание, выход, строка сводки; от цены открытия без модельного проскальзывания")
 
 # 6) риск v3 по модулям (справочно): худший месяц по эквити и по закрытым, серия убытков — счёт, загрузка и v3_fit не меняются
 PW.S, PW.out = {"v3_init": True, "v3_base": {"day": day, "eq": 1_000_000}}, []
