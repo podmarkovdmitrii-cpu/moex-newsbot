@@ -33,8 +33,16 @@ S1_FILL = os.environ.get("S1_FILL", "low")   # аудит №47: «low» — л�
                                              # «snapshot» — только по снимку LAST (строгий учёт: в истории 86% исполнений и −1,4 п.п./год)
 
 
-def _low_since(t, day, since_hm):
-    """(минимум цены, ЧЧ:ММ) по бумаге за день после since_hm: 5-мин бары ALGOPACK (tradestats), иначе минутные свечи ISS; None — нет данных."""
+def _band_ok(lo, hi, day_lo, day_hi):
+    """Аудит, строка 40 карты: как exp30.seq_full — бар с ценами вне 0,7–1,3 дневного диапазона (ISS LOW/HIGH) считается сбоем данных."""
+    if not day_lo or not day_hi:
+        return True
+    return lo >= 0.7 * float(day_lo) and hi <= 1.3 * float(day_hi)
+
+
+def _low_since(t, day, since_hm, day_lo=None, day_hi=None):
+    """(минимум цены, ЧЧ:ММ) по бумаге за день после since_hm: 5-мин бары ALGOPACK (tradestats), иначе минутные свечи ISS; None — нет данных.
+    Бары вне 0,7–1,3 дневного диапазона (day_lo/day_hi — LOW/HIGH котировок ISS) отбрасываются как сбой — как в исследованиях."""
     if not since_hm:
         return None
     try:
@@ -44,7 +52,8 @@ def _low_since(t, day, since_hm):
             h, m = int(since_hm[:2]), int(since_hm[3:5]) + 5     # время бара ALGOPACK — его конец: берём бары, начавшиеся не раньше выставления
             t5 = f"{h + m // 60:02d}:{m % 60:02d}"
             bars = [(float(x["pr_low"]), str(x.get("tradetime") or "")[:5]) for x in R
-                    if x.get("pr_low") and str(x.get("tradetime") or "")[:5] >= t5]
+                    if x.get("pr_low") and str(x.get("tradetime") or "")[:5] >= t5
+                    and _band_ok(float(x["pr_low"]), float(x.get("pr_high") or x["pr_low"]), day_lo, day_hi)]
             if bars:
                 return min(bars)
     except Exception as e:  # noqa: BLE001
@@ -52,7 +61,8 @@ def _low_since(t, day, since_hm):
     try:
         from common import candles
         B = candles(f"engines/stock/markets/shares/boards/TQBR/securities/{t}/candles.json", days=0, interval=1)
-        bars = [(float(b["l"]), b["t"][11:16]) for b in B if b.get("l") and b["t"][:10] == day and b["t"][11:16] >= since_hm]
+        bars = [(float(b["l"]), b["t"][11:16]) for b in B if b.get("l") and b["t"][:10] == day and b["t"][11:16] >= since_hm
+                and _band_ok(float(b["l"]), float(b.get("h") or b["l"]), day_lo, day_hi)]
         return min(bars) if bars else None
     except Exception as e:  # noqa: BLE001
         log("виртуальный счёт: минимум ISS", t, str(e)[:100])
@@ -65,6 +75,24 @@ def _wd_after(d, n):
         if d.weekday() < 5:
             n -= 1
     return d
+
+
+def _trading_days(t, d0, n, today=None):
+    """Аудит, строка 41 карты: торговые дни бумаги после d0 по дневным свечам ISS (будни, как exp18.trading_days в исследованиях):
+    [(дата, закрытие)] не больше n; None — свечи недоступны (тогда остаётся прежний учёт по будням календаря)."""
+    try:
+        from common import candles
+        days = (dt.date.today() - dt.date.fromisoformat(d0)).days + 5
+        B = candles(f"engines/stock/markets/shares/boards/TQBR/securities/{t}/candles.json", days, 24)
+    except Exception as e:  # noqa: BLE001
+        log("виртуальный счёт: дневные свечи", t, str(e)[:100])
+        return None
+    out = [(b["t"][:10], float(b["c"])) for b in B if d0 < b["t"][:10] < (today or "9999") and dt.date.fromisoformat(b["t"][:10]).weekday() < 5
+           and b.get("c")]                         # сегодняшняя свеча не закончена — не считается
+    return out[:n]
+
+
+HOLD_TD = os.environ.get("HOLD_TD", "1") != "0"   # 1 — срок по торговым дням бумаги (как в исследованиях); 0 — по будням календаря (до 30.11.2026)
 
 
 def _filters():
@@ -186,7 +214,20 @@ def scan(md, ixc, now, feats, ctx=None):
                 log(f"виртуальный счёт: {tr['t']} — срок выхода {tr['last_day']} прошёл, торгов нет; позиция ждёт решения")
             continue
         if today > tr["last_day"] and r.get("PREVPRICE"):
-            _close(tr, float(r["PREVPRICE"]), "срок" if not tr.get("overdue_since") else "срок (после остановки торгов)", tr["last_day"])
+            why = "срок" if not tr.get("overdue_since") else "срок (после остановки торгов)"
+            hold = int(tr.get("hold") or {"S1": HOLD, "F2": 10, "F4": 20}.get(tr.get("strat", "S1"), HOLD))
+            td = _trading_days(tr["t"], tr["day"], hold, today) if HOLD_TD and not tr.get("overdue_since") else None
+            if td is not None and len(td) < hold:
+                if tr.get("hold_wait") != today:      # праздники: торговых дней меньше срока — держим дальше, как в исследованиях
+                    tr["hold_wait"] = today
+                    changed = True
+                    log(f"виртуальный счёт: {tr['t']} — до срока {len(td)} из {hold} торговых дней (будни без торгов не считаются), держим")
+                continue
+            if td:
+                tr["last_day"] = td[-1][0]
+                _close(tr, td[-1][1], why, td[-1][0])
+            else:
+                _close(tr, float(r["PREVPRICE"]), why, tr["last_day"])
             changed = True
     # 2) тейк по текущей цене (позиции, открытые не в этот же проход)
     for tr in st["trades"]:
@@ -209,14 +250,14 @@ def scan(md, ixc, now, feats, ctx=None):
         if r and float(r["LAST"]) <= o["limit"]:
             fill = "снимок"
         elif S1_FILL == "low":
-            lo = _low_since(o["t"], today, str(o.get("sig_at") or "")[11:16])
+            lo = _low_since(o["t"], today, str(o.get("sig_at") or "")[11:16], (r or {}).get("LOW"), (r or {}).get("HIGH"))
             if lo and lo[0] <= o["limit"]:
                 fill, at = "минимум", f"{today}T{lo[1]}"
         if fill:
             e = o["limit"]
             tp = e * (1 + 0.25 * o["move"])
             st["trades"].append(dict(o, entry=e, entry_at=at, tp=round(tp, 6), fill=fill,
-                                     last_day=_wd_after(now.date(), HOLD).isoformat()))
+                                     last_day=_wd_after(now.date(), HOLD).isoformat(), hold=HOLD))
             log("виртуальный счёт: куплено", o["t"], "по", round(e, 4), "тейк", round(tp, 4), f"(исполнение: {fill})")
             changed = True
         else:
@@ -265,7 +306,7 @@ def scan(md, ixc, now, feats, ctx=None):
                     tp = p0 * (1 + rec["tp"] * move) if rec.get("tp") else None
                     st["trades"].append(dict(strat=key, t=t, day=today, sig_at=now.isoformat(timespec="minutes"), p0=p0, prev=prev,
                                              move=round(move, 5), tier=tier, exc=round(exc, 4), entry=p0, entry_at=now.isoformat(timespec="minutes"),
-                                             tp=round(tp, 6) if tp else None, last_day=_wd_after(now.date(), int(rec["hold"])).isoformat(),
+                                             tp=round(tp, 6) if tp else None, last_day=_wd_after(now.date(), int(rec["hold"])).isoformat(), hold=int(rec["hold"]),
                                              score=round(sc, 5), thr=rec.get("thr"), top=bool(top), wkd=wkd))
                     log(f"виртуальный счёт {key}: {t} {chg:+.1%} (к индексу {exc:+.1%}), куплено по {p0:.4f}; оценка модели {sc:+.2%}"
                         f" — {'верхние 30%' if top else 'ниже порога'}")

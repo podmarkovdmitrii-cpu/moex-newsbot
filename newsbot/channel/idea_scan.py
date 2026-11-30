@@ -459,6 +459,12 @@ def scan(tickers=None):
     return out[:int(rec.get("k") or 3)], ""
 
 
+
+def _exit_txt(x):
+    """Аудит, строка 41: срок — торговые дни бумаги (праздники не считаются), поэтому дату выхода не обещаем: «по закрытию N-го торгового дня»."""
+    n = int(x.get("hold") or {"S1": 5, "F2": 10, "F4": 20}.get(x.get("strat", "S1"), 5))
+    return f"выход по закрытию {n}-го торгового дня после входа"
+
 def _fmt(p):
     return f"{p:,.6g}".replace(",", " ").replace(".", ",")
 
@@ -697,7 +703,7 @@ def _signals(PW, st, day, admin, allowed):
             entry = float(x.get("entry") or x.get("p0"))
             tp = x.get("tp")
             body = (f"Покупка сразу: ~<b>{_fmt(entry)}</b> · " + (f"тейк <b>{_fmt(float(tp))}</b> (+200% хода, {float(tp) / entry - 1:+.1%}) · " if tp else "без тейка · ")
-                    + f"выход не позже {x.get('last_day')} (по закрытию)" + (f" · оценка модели {float(x.get('score') or 0):+.1%}" if x.get("score") is not None else ""))
+                    + _exit_txt(x) + (f" · оценка модели {float(x.get('score') or 0):+.1%}" if x.get("score") is not None else ""))
         em_stop = entry - em["risk"] if em else None   # расстояние за уровнем / 2,5 ATR — от цены входа сигнала
         stop = (f"\nАварийный стоп (в проверках стратегии стоп не ставился — он снижал результат): {_fmt(em_stop)} "
                 f"({'за уровнем' if em['level'] else '2,5 ATR'}, риск {em['risk'] / entry:.1%})" if em else "")
@@ -1000,7 +1006,7 @@ def _lifecycle(PW, st, admin):
                                   + (", цена коснулась лимита между снимками — по минимуму бара" if x.get("fill") == "минимум" else "") + ")\n"
                                   f"Тейк <b>{_fmt(float(tp))}</b> ({float(tp) / float(x['entry']) - 1:+.1%}) · "
                                   + (f"аварийный стоп {_fmt(float(stp))} · " if stp else "")
-                                  + f"выход не позже {x.get('last_day')} (по закрытию)\nРазмер позиции: {_w('S1')} капитала\n{_load_line(st)}")
+                                  + _exit_txt(x) + f"\nРазмер позиции: {_w('S1')} капитала\n{_load_line(st)}")
                 elif e == "nofill":
                     PW.say(admin, f"▫️ S1 · {name}: лимит {_fmt(float(x['limit']))} за {x['day']} не исполнился — сделки нет.")
                 else:
@@ -1093,7 +1099,7 @@ def open_text(PW):
         stp = _stop_of(PW, x)
         L.append(f"• {x.get('strat', 'S1')} {html.escape(PW.tlabel(x['t']))}: вход {_fmt(float(x['entry']))} ({str(x.get('entry_at') or x['day'])[:10]})"
                  + (f", тейк {_fmt(float(x['tp']))}" if x.get("tp") else ", без тейка")
-                 + (f", аварийный стоп {_fmt(float(stp))}" if stp else "") + f", выход не позже {x.get('last_day')}"
+                 + (f", аварийный стоп {_fmt(float(stp))}" if stp else "") + ", " + _exit_txt(x)
                  + f", {_w(x.get('strat', 'S1'))} капитала")
     js = _v3()
     if js and js.get("open"):
@@ -1277,7 +1283,7 @@ def summary_text(PW, day=None):
             L.append(f"• S1 {tl(x['t'])}: лимит {_fmt(float(x['limit']))}, {stt}{mark(x)}")
         else:
             L.append(f"• {strat} {tl(x['t'])}: покупка ~{_fmt(float(x.get('entry') or x.get('p0') or 0))}, "
-                     + (f"тейк {_fmt(float(x['tp']))}, " if x.get("tp") else "без тейка, ") + f"выход не позже {x.get('last_day')}{mark(x)}")
+                     + (f"тейк {_fmt(float(x['tp']))}, " if x.get("tp") else "без тейка, ") + _exit_txt(x) + f"{mark(x)}")
     if not sig:
         L.append("• сигналов не было")
     # 2. закрытые сегодня
@@ -1301,7 +1307,7 @@ def summary_text(PW, day=None):
         stp = _stop_of(PW, x)
         L.append(f"• {x.get('strat', 'S1')} {tl(x['t'])}: вход {_fmt(e)} ({str(x.get('entry_at') or x['day'])[:10]}){pnl}; "
                  + (f"тейк {_fmt(float(x['tp']))}; " if x.get("tp") else "без тейка; ")
-                 + (f"авар. стоп {_fmt(float(stp))}; " if stp else "") + f"выход не позже {x.get('last_day')}; {_w(x.get('strat', 'S1'))}")
+                 + (f"авар. стоп {_fmt(float(stp))}; " if stp else "") + _exit_txt(x) + f"; {_w(x.get('strat', 'S1'))}")
     if not op:
         L.append("• нет")
     # 4. на завтра

@@ -19,6 +19,9 @@ import idea_scan as I  # noqa: E402
 import paper_anom as PA  # noqa: E402
 
 PA._filters = lambda: {}
+_TD = PA._trading_days
+_LOW = PA._low_since
+PA._trading_days = lambda *a, **k: None   # без сети: прежний учёт по будням; случай строки 41 — ниже со своей заглушкой
 divs.upcoming = lambda days=60: []
 
 
@@ -83,7 +86,7 @@ print("B2-4 OK: отсечка на открытой позиции находи
 # ---- аудит №47: исполнение лимита S1 как на бирже — снимок выше лимита, но минимум с момента выставления дошёл → исполнено «по минимуму»
 o = dict(strat="S1", t="LIMT", day="2026-11-25", sig_at="2026-11-25T11:05", p0=110.0, prev=100.0, move=0.1, tier=1, limit=105.0, exc=0.1, wkd=False)
 md = [dict(SECID="LIMT", LAST=107.0, PREVPRICE=100.0, LASTTOPREVPRICE=7.0)]
-PA._low_since = lambda t, day, since: (104.5, "11:40") if t == "LIMT" and since == "11:05" else None
+PA._low_since = lambda t, day, since, *a: (104.5, "11:40") if t == "LIMT" and since == "11:05" else None
 PA.S1_FILL = "snapshot"
 st = run({"orders": [dict(o)], "trades": [], "seen": {}}, md, dt.datetime(2026, 11, 25, 12, 0))
 assert st["orders"] and not st["trades"], "строгий учёт: по снимку не исполнено"
@@ -112,3 +115,32 @@ I._M["inlim"], I._M["inlim_since"] = {}, "2099-01-01"
 held = I._held(dict(st_r, trades=[dict(x, top=True) for x in st_r["trades"]]), "2026-11-30")
 assert "RAGR" in held and "AGRO" not in held, held                                                                        # B1-1 после смены тикера
 print("смена тикера OK: коэффициент 0,2 пересчитан, 1:1 без изменений, неизвестный ×0,5 — «требует решения»; одна позиция — по новому тикеру")
+
+# ---- аудит, строка 40: бар ALGOPACK с ценами вне 0,7–1,3 дневного диапазона ISS — сбой, исполнения лимита по нему нет
+assert PA._band_ok(104.5, 106.0, 100.0, 112.0) and not PA._band_ok(50.0, 106.0, 100.0, 112.0) and PA._band_ok(50.0, 60.0, None, None)
+import algopack_live as AL  # noqa: E402
+_en, _rows = AL.enabled, AL._rows
+AL.enabled = lambda: True
+AL._rows = lambda *a, **k: [dict(pr_low=50.0, pr_high=106.0, tradetime="11:30:00"), dict(pr_low=106.0, pr_high=107.0, tradetime="11:35:00")]
+lo = _LOW("LIMT", "2026-11-25", "11:05", 100.0, 112.0)
+assert lo == (106.0, "11:35"), lo                      # сбойный минимум 50 отброшен — лимит 105 не исполнен
+lo = _LOW("LIMT", "2026-11-25", "11:05")
+assert lo == (50.0, "11:30"), lo                       # без дневного диапазона — прежнее поведение
+AL.enabled, AL._rows = _en, _rows
+print("строка 40 OK: бар со сбойным минимумом (вне 0,7–1,3 дневного диапазона) не исполняет лимит S1")
+
+# ---- аудит, строка 41: срок — по торговым дням бумаги (будни без торгов, праздники, не считаются), выход по закрытию срокового дня
+days = ["2026-12-29", "2026-12-30", "2027-01-11", "2027-01-12", "2027-01-13"]     # 31.12 и 01–08.01 — будни без торгов
+PA._trading_days = lambda t, d0, n, today=None: [(d, 100.0 + i) for i, d in enumerate(x for x in days if x < (today or "9999"))][:n]
+tr = dict(strat="S1", t="HOLI", day="2026-12-28", entry=100.0, entry_at="2026-12-28T12:00", tp=200.0, tier=1, hold=5, last_day="2027-01-04")
+mdh = [dict(SECID="HOLI", LAST=101.0, PREVPRICE=101.0, LASTTOPREVPRICE=0.0)]
+st = run({"orders": [], "trades": [dict(tr)], "seen": {}}, mdh, dt.datetime(2027, 1, 12, 12, 0))
+assert not st["trades"][0].get("exit") and st["trades"][0].get("hold_wait") == "2027-01-12", st["trades"][0]     # прошло 3 торговых дня из 5
+st = run({"orders": [], "trades": [dict(tr)], "seen": {}}, mdh, dt.datetime(2027, 1, 14, 12, 0))
+x = st["trades"][0]
+assert x["exit"] == 104.0 and x["exit_day"] == "2027-01-13" and x["last_day"] == "2027-01-13", x                  # 5-й торговый день, его закрытие
+PA.HOLD_TD = False
+st = run({"orders": [], "trades": [dict(tr)], "seen": {}}, mdh, dt.datetime(2027, 1, 12, 12, 0))
+assert st["trades"][0]["exit"] == 101.0 and st["trades"][0]["exit_day"] == "2027-01-04"                          # прежний учёт по будням
+PA.HOLD_TD, PA._trading_days = True, lambda *a, **k: None
+print("строка 41 OK: срок по торговым дням — праздники не съедают срок, выход по закрытию 5-го торгового дня; HOLD_TD=0 — прежний учёт")
