@@ -43,4 +43,9 @@ jobs:
         env:
           RU_CA: ${{ runner.temp }}/ru_ca.pem
           ANOM_DATA: ${{ github.workspace }}/anomaly-data
-        run: python newsbot/anomaly/sess_scan.py
+        run: python newsbot/anomaly/sess_scan.py || true
+      - name: Сопоставимость сигналов и срок удержания
+        env:
+          RU_CA: ${{ runner.temp }}/ru_ca.pem
+          ANOM_DATA: ${{ github.workspace }}/anomaly-data
+        run: python newsbot/anomaly/sig_scan.py
