@@ -180,13 +180,13 @@ print("прошлые идеи OK:", pp)
 
 # качество данных: сверка с официальной ценой, официальное закрытие вечером, сбой источников, устаревшие данные
 sec0 = {t: dict(name=t + " ао", lot=LOTS[t], last=BARS[t][-1]["c"], status="T", val=BARS[t][-1]["v"],
-                prev_close=BARS[t][-1]["c"] * (1.05 if t == "SBER" else 1.0), prev_date="2026-11-30", lclose=None) for t in BARS}
+                prev=BARS[t][-1]["c"] * (1.05 if t == "SBER" else 1.0), prev_date="2026-11-30", lclose=None) for t in BARS}
 MB.fetch_securities = lambda: sec0
 RQ = MB.scan(100000, TODAY)
 assert not any(x["t"] == "SBER" for x in RQ["ideas"]) and "не сошлись" in {x["t"]: x["why"] for x in RQ["rejected"]}["SBER"], RQ["rejected"]
 assert any(r_[0].startswith("Сверка") and r_[2] == "✗" for r_ in RQ["quality"]), RQ["quality"]
 print("сверка с официальной ценой OK: SBER исключён")
-sec1 = {t: dict(v, prev_close=None, lclose=BARS[t][-1]["c"] * 0.9) for t, v in sec0.items()}
+sec1 = {t: dict(v, prev=None, lclose=BARS[t][-1]["c"] * 0.9) for t, v in sec0.items()}
 MB.fetch_securities = lambda: sec1
 RL = MB.scan(100000, TODAY_E, "evening")
 assert any(r_[0].startswith("Официальная") and "взята для 6" in r_[3] for r_ in RL["quality"]), RL["quality"]
@@ -200,7 +200,7 @@ def bad_divs():
 _fd, _fb = MB.fetch_divs, MB.fetch_bars
 MB.fetch_divs = bad_divs
 MB.fetch_bars = lambda t: (_ for _ in ()).throw(IOError("ISS")) if t == "GAZP" else BARS[t]
-MB.fetch_securities = lambda: {t: dict(v, prev_close=None) for t, v in sec0.items()}
+MB.fetch_securities = lambda: {t: dict(v, prev=None) for t, v in sec0.items()}
 RD = MB.scan(100000, TODAY)
 assert not any(x["trig"] == "Т3" for x in RD["ideas"]) and any("дивиденды" in g.lower() for g in RD["gaps"]), RD["gaps"]
 assert any(r_[0].startswith("Дневные") and "GAZP" in r_[3] for r_ in RD["quality"]) and "неполная" in MB.caption(RD), MB.caption(RD)
