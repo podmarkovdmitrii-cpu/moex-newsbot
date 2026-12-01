@@ -1,0 +1,46 @@
+name: "Утренняя сводка ручной торговли — проверка на живых данных (без отправки)"
+
+# Собирает PDF утренней сводки (newsbot/channel/morning_brief.py) на текущих данных Мосбиржи и кладёт его в артефакт.
+# В Telegram ничего не отправляется, кэши только читаются. Не является индивидуальной инвестиционной рекомендацией.
+on:
+  workflow_dispatch:
+
+jobs:
+  brief:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Библиотеки
+        run: pip install --quiet matplotlib reportlab "scikit-learn==1.5.2" pandas numpy
+      - name: Сертификаты НУЦ Минцифры (iss.moex.com)
+        continue-on-error: true
+        run: |
+          for f in russian_trusted_root_ca_pem.crt russian_trusted_sub_ca_pem.crt; do
+            curl -sSfL --max-time 30 "https://gu-st.ru/content/lending/$f" >> "$RUNNER_TEMP/ru_ca.pem" && echo >> "$RUNNER_TEMP/ru_ca.pem"
+          done
+      - name: Состояние новостного бота — только чтение (новостной фильтр)
+        uses: actions/cache/restore@v4
+        with:
+          path: newsbot-state
+          key: newsbot-state-${{ github.run_id }}
+          restore-keys: newsbot-state-
+      - name: Тест на подставных данных
+        run: python newsbot/channel/test_morning_brief.py
+      - name: Сводка на живых данных
+        env:
+          RU_CA: ${{ runner.temp }}/ru_ca.pem
+          ALGOPACK_TOKEN: ${{ secrets.ALGOPACK_TOKEN }}
+          NEWS_STATE: ${{ github.workspace }}/newsbot-state
+          STATE_DIR: ${{ github.workspace }}/newsbot-state
+          CHANNEL_STATE: ${{ runner.temp }}/channel-state
+          MBRIEF_OUT: ${{ github.workspace }}/brief-out
+        run: python newsbot/channel/morning_brief.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: morning-brief
+          path: brief-out/
+          if-no-files-found: ignore
