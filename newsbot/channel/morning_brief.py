@@ -133,7 +133,7 @@ def fetch_securities():
     """{SECID: dict(name, lot, last, prev, status)} — акции TQBR (без фондов); цена — в реальном времени при ALGOPACK."""
     js = iss("engines/stock/markets/shares/boards/TQBR/securities.json",
              **{"iss.only": "securities,marketdata", "securities.columns": "SECID,SHORTNAME,LOTSIZE,INSTRID,STATUS,PREVPRICE",
-                "marketdata.columns": "SECID,LAST,TRADINGSTATUS"})
+                "marketdata.columns": "SECID,LAST,TRADINGSTATUS,VALTODAY"})
     md = {r["SECID"]: r for r in table(js, "marketdata")}
     out = {}
     for r in table(js, "securities"):
@@ -141,7 +141,7 @@ def fetch_securities():
             continue
         m = md.get(r["SECID"]) or {}
         out[r["SECID"]] = dict(name=r.get("SHORTNAME") or r["SECID"], lot=int(r.get("LOTSIZE") or 1), last=m.get("LAST"),
-                               prev=r.get("PREVPRICE"), status=m.get("TRADINGSTATUS"))
+                               prev=r.get("PREVPRICE"), status=m.get("TRADINGSTATUS"), val=float(m.get("VALTODAY") or 0))
     return out
 
 
@@ -358,7 +358,9 @@ def scan(cap, today=None, mode="morning", hist=None):
     ix_day = ixs[-1] / ixs[-2] - 1
     shock = ix_day <= -0.03
     secs = fetch_securities()
-    vals = fetch_day_values(d)
+    vals = fetch_day_values(d) if d < today else {}
+    if not vals:          # история ISS за сегодняшний день появляется только после закрытия торгов — берём оборот дня из котировок
+        vals = {t: s_.get("val") or 0 for t, s_ in secs.items()}
     cands = sorted((t for t in secs if vals.get(t, 0) >= PRE_MIN), key=lambda t: -vals.get(t, 0))
     try:
         dv = {r["t"]: r for r in fetch_divs() if r.get("declared")}

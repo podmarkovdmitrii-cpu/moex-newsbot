@@ -76,8 +76,8 @@ MB.fetch_macro = lambda: dict(usd=95.0, usd20=0.012, usd_on="2026-11-28", rub=Fa
 MB.fetch_anom = lambda target: {"SBER": dict(p_y=0.31, p_dir_up=0.7), "GAZP": dict(p_y=0.22, p_dir_up=0.3)}
 MB.ex_dates = lambda day: {}
 MB.fetch_bars = lambda t: BARS[t]
-MB.fetch_securities = lambda: {t: dict(name=t + " ао", lot=LOTS[t], last=BARS[t][-1]["c"], status="T") for t in BARS}
-MB.fetch_day_values = lambda day: {t: BARS[t][-1]["v"] for t in BARS}
+MB.fetch_securities = lambda: {t: dict(name=t + " ао", lot=LOTS[t], last=BARS[t][-1]["c"], status="T", val=BARS[t][-1]["v"]) for t in BARS}
+MB.fetch_day_values = lambda day: {t: BARS[t][-1]["v"] for t in BARS} if day < "2026-11-30" else {}   # история за последний день пуста — оборот берётся из котировок
 MB.fetch_divs = lambda: [dict(t="MTSS", name="МТС", period="9 мес. 2026", amount=20.0, yld=0.08, reg=lb.isoformat(), last_buy=lb.isoformat(), declared=True)]
 MB.ex_between = lambda t, d0, d1: [(lb.isoformat(), 20.0)] if t == "MTSS" and d0 < lb.isoformat() <= d1 else []
 MB.is_ex_day = lambda t, day: False
