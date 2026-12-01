@@ -445,6 +445,8 @@ HELP_ADMIN = ("Команды администратора:\n"
               "/dayreport — отчёт за день по стратегиям (автоматически — 23:55 МСК, в выходные 19:15)\n"
               "/capital 500000 — капитал для расчёта результата в рублях\n"
               "/fill ТИКЕР ЦЕНА [ЧЧ:ММ] [вход|выход] [аукцион] — ваше фактическое исполнение сделки v3 (справочно, для замера проскальзывания; счёт не меняется)\n"
+              "/brief [утро|вечер] — сводка ручной торговли в PDF по мануалу: утро — идеи на сегодня, вечер — план на завтра (автоматически — торговые будни в 10:00 и 19:10 МСК)\n"
+              "/mcap 150000 — капитал ручной торговли для размера позиций в сводках (по умолчанию 100 000 ₽)\n"
               "/summary — сводка сборной стратегии за день (автоматически — каждый торговый день в 19:05 МСК)\n"
               "/testsignal — проверочные сообщения сборной стратегии в боевом формате (состояние не меняется)\n"
               "/ta ТИКЕР — теханализ акции, индекса (/ta IMOEX) или фьючерса (/ta Si, /ta SiZ6): тренд, средние, индикаторы, свечи, уровни, трендовые линии, сценарии + картинка\n"
@@ -464,7 +466,8 @@ ADM_FN = [("📋 Сводка за день", "/summary"), ("📊 Отчёт з�
           ("▶️ Возобновить сигналы", "resume?"), ("💰 Капитал", "capital?"),
           ("📈 Теханализ бумаги", "ta?"), ("🧪 Проверочный сигнал", "/testsignal"),
           ("🏛 Теханализ IMOEX", "/ta IMOEX"), ("📜 Фьючерсы: список и теханализ", "/futures"),
-          ("🧾 Журнал и отчёт ошибок", "/errors"), ("❓ Все команды", "/help")]
+          ("🧾 Журнал и отчёт ошибок", "/errors"), ("❓ Все команды", "/help"),
+          ("🌅 Сводка ручной торговли (PDF)", "/brief")]        # в конец: кнопки старых сообщений ссылаются на номер в списке
 ADM_KB = {"📋 Сводка": "/summary", "📊 Отчёт за день": "/dayreport", "📒 Сделки": "/trades", "🤖 Все функции": "panel"}
 
 
@@ -590,6 +593,20 @@ def on_message(msg):
             save()
         say(uid, f"Капитал для расчёта в рублях: {IS._cap(sys.modules[__name__]):,.0f} ₽".replace(",", " ")
             + ("" if arg else ". Изменить: /capital 500000"))
+    elif cmd in ("/brief", "/утро", "/утренняя", "/вечер", "/вечерняя") and admin:
+        import morning_brief as MB
+        md = MB.mode_of(text, time.strftime("%H:%M", time.gmtime(now() + 3 * 3600)))
+        say(uid, ("🌙 Собираю вечернюю сводку с планом на завтра" if md == "evening" else "🌅 Собираю утреннюю сводку")
+            + " ручной торговли (PDF, 2–5 минут)…")
+        MB.run_async(sys.modules[__name__], uid, md)
+    elif cmd in ("/mcap", "/капитал_ручной") and admin:
+        import morning_brief as MB
+        arg = re.sub(r"[^\d.]", "", text.split(maxsplit=1)[1]) if len(text.split()) > 1 else ""
+        if arg and float(arg) >= 1000:
+            S["mcap"] = float(arg)
+            save()
+        say(uid, f"Капитал ручной торговли для сводок: {MB.mcap(sys.modules[__name__]):,.0f} ₽".replace(",", " ")
+            + " (риск 0,5% на сделку)" + ("" if arg else ". Изменить: /mcap 150000"))
     elif cmd in ("/summary", "/сводка") and admin:
         import idea_scan as IS
         say(uid, IS.summary_text(sys.modules[__name__]))
@@ -947,6 +964,11 @@ def scan_tick(force=False, uid=None):
         IS.intraday(sys.modules[__name__])
     except Exception as e:  # noqa: BLE001
         log("внутридневные сигналы:", e)
+    try:
+        import morning_brief as MB      # сводки ручной торговли (PDF, будни 10:00 и 19:10 МСК) — по «Мануалу ручной торговли на MOEX»
+        MB.tick(sys.modules[__name__])
+    except Exception as e:  # noqa: BLE001
+        log("сводки ручной торговли:", e)
     if _SCAN_RUN["busy"]:
         if force and uid:
             say(uid, "Сканер уже работает — пришлю результат.")
