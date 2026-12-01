@@ -47,7 +47,16 @@ RISK = 0.005
 MAX_OPEN_RISK = 0.03
 THR = {1: 0.04, 2: 0.06, 3: 0.08}
 LIQ_MIN = 50e6
-PRE_MIN = 20e6
+PRE_MIN = 10e6                                                   # предварительный отбор по обороту дня (медиана 20 дн. ≥ 50 млн проверяется дальше)
+STALE_DAYS = 4                                                   # последний торговый день старше — данные устарели, сводка не строится
+XCHK = 0.01                                                      # расхождение цены закрытия свечи и официальной цены биржи > 1% — идея исключается
+FAIL_SHARE = 0.10                                                # не загрузилось > 10% бумаг — сводка помечается неполной
+# Расписание фондового рынка Мосбиржи с 14.09.2026 (сообщение биржи от 14.08.2026, moex.com/n103379; сверено по finuslugi.ru 01.12.2026):
+SCHEDULE = ("утренняя сессия 06:50–09:00 (аукцион открытия 06:50–07:00), основная 09:00–19:00, вечерняя 19:00–23:50; "
+            "выходные дни 09:50–19:00")
+# Заседания Банка России по ключевой ставке — cbr.ru/DKP/cal_mp (проверено 01.12.2026); пресс-релиз в 13:30 МСК.
+CBR_VERIFIED = ["2026-02-13", "2026-03-20", "2026-04-24", "2026-06-19", "2026-07-24", "2026-09-11", "2026-10-23", "2026-12-18",
+                "2027-02-12", "2027-03-19", "2027-04-30", "2027-06-11", "2027-07-30", "2027-09-10", "2027-10-22", "2027-12-17"]
 MANUAL_URL = "https://claude.ai/artifact/KVdmZF33esoYwGzBJTB832"
 MCAP_DEFAULT = 100000.0
 HIST_DAYS = 45
@@ -74,7 +83,7 @@ def _cbr_days():
         return []
 
 
-CBR_DAYS = _cbr_days()                                          # даты заседаний ЦБ — один источник с публичными постами (jobs.py)
+CBR_DAYS = sorted(set(CBR_VERIFIED) | {d for d in _cbr_days() if d > CBR_VERIFIED[-1]})   # проверенный календарь ЦБ; дальше — jobs.py
 
 
 def msk_now():
@@ -132,8 +141,8 @@ def wd_between(d0, d1):
 def fetch_securities():
     """{SECID: dict(name, lot, last, prev, status)} — акции TQBR (без фондов); цена — в реальном времени при ALGOPACK."""
     js = iss("engines/stock/markets/shares/boards/TQBR/securities.json",
-             **{"iss.only": "securities,marketdata", "securities.columns": "SECID,SHORTNAME,LOTSIZE,INSTRID,STATUS,PREVPRICE",
-                "marketdata.columns": "SECID,LAST,TRADINGSTATUS,VALTODAY"})
+             **{"iss.only": "securities,marketdata", "securities.columns": "SECID,SHORTNAME,LOTSIZE,INSTRID,STATUS,PREVPRICE,PREVLEGALCLOSEPRICE,PREVDATE",
+                "marketdata.columns": "SECID,LAST,TRADINGSTATUS,VALTODAY,LCLOSEPRICE,SYSTIME"})
     md = {r["SECID"]: r for r in table(js, "marketdata")}
     out = {}
     for r in table(js, "securities"):
@@ -141,7 +150,9 @@ def fetch_securities():
             continue
         m = md.get(r["SECID"]) or {}
         out[r["SECID"]] = dict(name=r.get("SHORTNAME") or r["SECID"], lot=int(r.get("LOTSIZE") or 1), last=m.get("LAST"),
-                               prev=r.get("PREVPRICE"), status=m.get("TRADINGSTATUS"), val=float(m.get("VALTODAY") or 0))
+                               prev=r.get("PREVPRICE"), status=m.get("TRADINGSTATUS"), val=float(m.get("VALTODAY") or 0),
+                               prev_close=r.get("PREVLEGALCLOSEPRICE"), prev_date=r.get("PREVDATE"), lclose=m.get("LCLOSEPRICE"),
+                               systime=m.get("SYSTIME"))
     return out
 
 
@@ -198,8 +209,14 @@ def fetch_anom(target):
 
 
 def fetch_divs():
+    """Объявленные дивиденды (dohod.ru, кэш на день). Пустой ответ при ошибке источника не отличим от «выплат нет» — поэтому
+    отдельно проверяется, что сегодняшний кэш действительно записан."""
     import divs
-    return divs.upcoming(45)
+    rows = divs.upcoming(45)
+    c = load_json("div_upcoming.json", {})
+    if c.get("date") != dt.date.today().isoformat():
+        raise RuntimeError("dohod.ru: список выплат не получен")
+    return rows
 
 
 def ex_between(t, d0, d1):
@@ -226,6 +243,19 @@ def news_guard(t):
     except Exception as e:  # noqa: BLE001
         log("сводка ручной торговли, новости:", e)
         return False, "", True
+
+
+def realtime_state():
+    """Котировки: реальное время (ALGOPACK) или бесплатный ISS с задержкой 15 минут."""
+    try:
+        import common as C
+        if not (os.environ.get("ALGOPACK_TOKEN") or "").strip():
+            return "задержка 15 мин (нет ALGOPACK)"
+        if time.time() < C._apim_until():
+            return "задержка 15 мин (ALGOPACK временно недоступен)"
+        return "реальное время (ALGOPACK)" if C._APIM.get("said") else "ALGOPACK — нет ответа, возможна задержка 15 мин"
+    except Exception:  # noqa: BLE001
+        return "неизвестно"
 
 
 def traded_today(today):
@@ -316,7 +346,7 @@ def background(IXall, d, mode, today, plan_day, breadth, sec_bars):
     rv = None
     if rvi and len(rvi) > 60:
         rc = [b["c"] for b in rvi]
-        rv = dict(last=rc[-1], pctl=sum(1 for x in rc[-250:] if x <= rc[-1]) / len(rc[-250:]), day=rc[-1] - rc[-2])
+        rv = dict(last=rc[-1], pctl=sum(1 for x in rc[-250:] if x <= rc[-1]) / len(rc[-250:]), day=rc[-1] - rc[-2], d=rvi[-1]["t"][:10])
     sectors = []
     for code, B in (sec_bars or {}).items():
         st = series_stats([b for b in B if b["t"][:10] <= d]) if B else None
@@ -324,6 +354,7 @@ def background(IXall, d, mode, today, plan_day, breadth, sec_bars):
             st.update(code=code, name=SEC_IX_RU.get(code, code), rel1m=st["month"] - ix["month"])
             sectors.append(st)
     sectors.sort(key=lambda s: -s["rel1m"])
+    sec_miss = sorted(set(SEC_IX_RU) - {z["code"] for z in sectors})
     fx = _safe(fetch_fx, what="юань")
     fxs = series_stats([b for b in fx if b["t"][:10] <= d]) if fx else None
     br = _safe(fetch_brent, what="нефть")
@@ -332,7 +363,56 @@ def background(IXall, d, mode, today, plan_day, breadth, sec_bars):
     nxt = next((x for x in CBR_DAYS if x >= today), None)
     cbr = dict(day=nxt, wd=wd_between(dt.date.fromisoformat(today), dt.date.fromisoformat(nxt)) if nxt else None)
     anom = _safe(fetch_anom, plan_day, what="прогноз аномалий") or {}
-    return dict(ix=ix, today_ix=today_ix, rvi=rv, breadth=breadth, sectors=sectors, fx=fxs, brent=brs, macro=macro, cbr=cbr, anom=anom)
+    return dict(ix=ix, today_ix=today_ix, rvi=rv, breadth=breadth, sectors=sectors, sec_miss=sec_miss, fx=fxs, brent=brs, macro=macro, cbr=cbr, anom=anom)
+
+
+def news_state():
+    """Возраст данных новостного бота (часы) или None."""
+    try:
+        import idea_scan as IS
+        return IS.news_age()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def quality(R, Q, cands_n):
+    """Таблица «Данные: источник, дата, статус» и итог полноты (требования к информации: полнота, достоверность, актуальность)."""
+    bg, d, eve = R["bg"], R["d"], R["mode"] == "evening"
+    rows = []
+
+    def row(name, asof, ok, note=""):
+        rows.append((name, asof, "✓" if ok is True else ("!" if ok is None else "✗"), note))
+    row("Котировки и обороты акций (Мосбиржа ISS)", "сейчас", True, realtime_state())
+    n_bad = len(Q["fail"]) + len(Q["nocandle"])
+    row("Дневные свечи акций (ISS, поправка на сплиты)", ddmm(d), n_bad <= FAIL_SHARE * max(cands_n, 1) or None,
+        f"проверено {cands_n}; не загрузилось {len(Q['fail'])}" + (f" ({', '.join(Q['fail'][:6])})" if Q["fail"] else "")
+        + f"; без свечи за {ddmm(d)}: {len(Q['nocandle'])}" + (f" ({', '.join(Q['nocandle'][:6])})" if Q["nocandle"] else ""))
+    if eve:
+        row("Официальная цена закрытия основной сессии", ddmm(d), True if not Q["lclose_miss"] else None,
+            f"взята для {Q['lclose_ok']} бумаг" + (f"; нет у {Q['lclose_miss']} — взята последняя сделка (может включать вечернюю сессию)" if Q["lclose_miss"] else ""))
+    else:
+        row("Сверка закрытия свечи с официальной ценой биржи", ddmm(d), not Q["xchk"],
+            "расхождений > 1% нет" if not Q["xchk"] else f"расходится: {', '.join(Q['xchk'][:8])} — идеи по ним не выдаются")
+    row("Индекс IMOEX", ddmm(bg["ix"]["d"]), bg["ix"]["d"] == d)
+    row("Отраслевые индексы", ddmm(d), not bg["sec_miss"] or None, f"нет данных: {', '.join(bg['sec_miss'])}" if bg["sec_miss"] else "все 10")
+    for nm, key in (("Индекс волатильности RVI", "rvi"), ("Юань/рубль (CNYRUB_TOM)", "fx"), ("Нефть Brent (фьючерс FORTS)", "brent")):
+        z = bg.get(key)
+        row(nm, ddmm(z["d"]) if z else "—", (z["d"] == d or None) if z else False, "" if not z or z["d"] == d else "данные отстают от дня сводки")
+    m = bg.get("macro") or {}
+    m_ok = ("rate" in m and "usd20" in m) and (True if not (m.get("usd_age") or m.get("rate_age")) else None)
+    row("Курс доллара и ключевая ставка (cbr.ru)", ddmm(m["usd_on"]) if m.get("usd_on") else "—", m_ok if m_ok is not False else False,
+        ("сохранённая копия: курс " + str(m.get("usd_age")) + " дн., ставка " + str(m.get("rate_age")) + " дн." if (m.get("usd_age") or m.get("rate_age")) else ""))
+    row("Даты заседаний ЦБ", "проверено 01.12.2026", True, "cbr.ru/DKP/cal_mp; пресс-релиз 13:30 МСК")
+    row("Объявленные дивиденды (dohod.ru)", "сегодня" if Q["divs_ok"] else "—", Q["divs_ok"],
+        "доходность пересчитана от цены закрытия" if Q["divs_ok"] else "Т3 и отсечки внутри срока не проверены")
+    age = news_state()
+    row("Новости для событийной защиты (новостной бот)", (f"{age:.0f} ч назад" if age is not None else "—"),
+        (age is not None and age <= 6) or (None if age is not None else False), "" if age is not None and age <= 6 else "проверьте новости по бумаге вручную")
+    row("Прогноз аномалий модели бота", ddmm(R["plan"]) if bg["anom"] else "—", bool(bg["anom"]) or None,
+        "" if bg["anom"] else ("вечером строится после закрытия вечерней сессии" if eve else "прогноза на сегодня нет"))
+    row("Расписание торгов", "с 14.09.2026", True, SCHEDULE)
+    gaps = [r_[0] for r_ in rows if r_[2] == "✗"] + [r_[0] for r_ in rows if r_[2] == "!" and r_[0].startswith(("Дневные", "Объявленные", "Новости", "Официальная"))]
+    return rows, gaps
 
 
 def scan(cap, today=None, mode="morning", hist=None):
@@ -353,6 +433,9 @@ def scan(cap, today=None, mode="morning", hist=None):
         raise RuntimeError("нет дневных свечей IMOEX")
     P = plan.isoformat()
     d = IX[-1]["t"][:10]
+    if (T - dt.date.fromisoformat(d)).days > STALE_DAYS:
+        raise RuntimeError(f"последняя свеча IMOEX за {ddmm(d)} — данные устарели, сводка не строится")
+    Q = dict(src=[], warn=[], fail=[], nocandle=[], xchk=[], lclose_ok=0, lclose_miss=0, divs_ok=True)
     ixc = {b["t"][:10]: b["c"] for b in IX}
     ixs = [b["c"] for b in IX]
     ix_day = ixs[-1] / ixs[-2] - 1
@@ -367,6 +450,8 @@ def scan(cap, today=None, mode="morning", hist=None):
     except Exception as e:  # noqa: BLE001
         log("сводка ручной торговли, дивиденды:", e)
         dv = {}
+        Q["divs_ok"] = False
+        Q["warn"].append("дивиденды dohod.ru не получены — триггер Т3 и отсечки внутри срока не проверены")
     ideas, watch, rej, movers = [], [], [], []
     news_stale = None
     up = above = nb = 0
@@ -375,14 +460,32 @@ def scan(cap, today=None, mode="morning", hist=None):
             B = [b for b in fetch_bars(t) if b["t"][:10] <= d]
         except Exception as e:  # noqa: BLE001
             log("сводка ручной торговли, свечи", t, e)
+            Q["fail"].append(t)
             continue
-        if len(B) < 60 or B[-1]["t"][:10] != d:
+        if not B or B[-1]["t"][:10] != d:
+            Q["nocandle"].append(t)
             continue
+        if len(B) < 60:
+            continue
+        info = secs[t]
+        if mode == "evening":
+            # вечером свеча дня содержит и сделки вечерней сессии (с 19:00) — берём официальную цену закрытия основной сессии
+            lc = info.get("lclose")
+            if lc:
+                B = B[:-1] + [dict(B[-1], c=float(lc), h=max(B[-1]["h"], float(lc)), l=min(B[-1]["l"], float(lc)))]
+                Q["lclose_ok"] += 1
+            else:
+                Q["lclose_miss"] += 1
+        xbad = ""
+        if mode == "morning" and info.get("prev_close") and str(info.get("prev_date") or "")[:10] == d:
+            pc_ = float(info["prev_close"])
+            if pc_ > 0 and abs(B[-1]["c"] / pc_ - 1) > XCHK:
+                xbad = f"данные не сошлись: закрытие свечи {px(B[-1]['c'])}, официальная цена закрытия биржи {px(pc_)}"
+                Q["xchk"].append(t)
         c = [b["c"] for b in B]
         nb += 1
         up += c[-1] > c[-2]
         above += c[-1] > ema(c, 50)[-1]
-        info = secs[t]
         if mode == "morning" and info.get("last") and c[-1] > 0:
             movers.append((t, info["name"], info["last"] / c[-1] - 1, vals.get(t, 0)))
         if len(B) < 130:
@@ -394,7 +497,7 @@ def scan(cap, today=None, mode="morning", hist=None):
         last = info.get("last")
         sk = SEC_OF.get(t, "")
         base = dict(t=t, name=info["name"], sec=SEC_RU.get(sk, "—"), sk=sk, tier=tier, med20=med20, atr=a, beta=beta, last=last, close=c[-1],
-                    trend=trend_of(c))
+                    trend=trend_of(c), xbad=xbad)
         hits = []
         if len(c) >= 62:
             rel = (c[-1] / c[-2] - 1) - ix_day
@@ -425,12 +528,16 @@ def scan(cap, today=None, mode="morning", hist=None):
                 else:
                     watch.append(dict(base, trig="Т2", why=sig + " — ждать закрытия у/выше максимума"))
         r = dv.get(t)
+        if r and r.get("amount") and c[-1] > 0:
+            y_src = r.get("yld")
+            r = dict(r, yld=float(r["amount"]) / c[-1], y_src=y_src)          # доходность пересчитана от цены закрытия d
         if r and (r.get("yld") or 0) >= 0.05 and r.get("last_buy"):
             lb = dt.date.fromisoformat(r["last_buy"])
             n = wd_between(plan, lb)
             if 10 <= n <= 20:
                 lim = c[-1]
-                hits.append(dict(trig="Т3", sig=f"дивиденд {px(r['amount'])} ₽ ({pct(r['yld'], 1, False)}), {html.escape(r.get('period') or '')}; последний день с правом {lb.strftime('%d.%m')} (через {n} торг. дн.)",
+                ysrc = (f"; dohod.ru: {pct(r['y_src'], 1, False)}" if r.get("y_src") and abs(r["y_src"] - r["yld"]) > 0.015 else "")
+                hits.append(dict(trig="Т3", sig=f"дивиденд {px(r['amount'])} ₽ ({pct(r['yld'], 1, False)} к закрытию {ddmm(d)}{ysrc}; объявлен — dohod.ru), {html.escape(r.get('period') or '')}; последний день с правом {lb.strftime('%d.%m')} (через ≈{n} торг. дн.)",
                                  lim=lim, stop=lim - 3 * a, hold=n, exit_=f"закрытие {lb.strftime('%d.%m')} (последний день с правом), гэп не ловим",
                                  entry=f"лимитной заявкой {ddmm(P)}", lb=lb.isoformat(),
                                  kill="совет директоров/ГОСА отменили или снизили дивиденд → выйти на открытии", forbid=""))
@@ -438,6 +545,9 @@ def scan(cap, today=None, mode="morning", hist=None):
                 watch.append(dict(base, trig="Т3", why=f"дивиденд {pct(r['yld'], 1, False)}, последний день с правом через {n} торг. дн. — окно 10–20 дн. ещё не открылось"))
         for h in hits:
             x = dict(base, **h)
+            if x["xbad"]:
+                rej.append(dict(x, why=x["xbad"] + " — идея не выдаётся до сверки"))
+                continue
             if med20 < LIQ_MIN:
                 rej.append(dict(x, why=f"ликвидность: медиана оборота за 20 дн. {mln(med20)} < 50 млн ₽"))
                 continue
@@ -486,6 +596,7 @@ def scan(cap, today=None, mode="morning", hist=None):
     R = dict(today=today, plan=P, mode=mode, d=d, cap=cap, shock=shock, ix_day=ix_day, ideas=ideas, watch=watch, rejected=rej,
              scanned=len(cands), risk_sum=sum(x["size"]["risk"] for x in ideas), news_stale=news_stale, bg=bg, events=events, past=past,
              movers=(movers[:5], movers[-5:][::-1]) if len(movers) >= 10 else ([], []))
+    R["quality"], R["gaps"] = quality(R, Q, len(cands))
     R["advice"] = advice(R)
     return R
 
@@ -542,6 +653,8 @@ def past_ideas(hist, P, d, mode):
 def advice(R):
     """«На что обратить внимание» — правила мануала и факты фона; новых правил не вводит."""
     A, bg = [], R["bg"]
+    if R.get("gaps"):
+        A.append("Сводка неполная: " + "; ".join(R["gaps"]) + ". Перед заявкой проверьте эти данные вручную (раздел «Данные и источники»).")
     P = ddmm(R["plan"])
     t1 = [x["t"] for x in R["ideas"] if x["trig"] == "Т1"]
     t2 = [x["t"] for x in R["ideas"] if x["trig"] == "Т2"]
@@ -644,6 +757,9 @@ def build_pdf(R, path=None, made_at=None):
     else:
         lead = f"Идей на {P.strftime('%d.%m')} нет — это нормальный результат: сделка без триггера имеет только издержки."
     E.append(Paragraph(f"<b>{lead}</b>", TX))
+    if R.get("gaps"):
+        E.append(Paragraph("<font color='#b42318'><b>Сводка неполная:</b> " + "; ".join(R["gaps"]) + ". Подробности — раздел «Данные и источники»; "
+                           "эти данные проверьте вручную перед заявкой.</font>", TX))
 
     # 1. на что обратить внимание
     E.append(Paragraph("1. На что обратить внимание " + ("завтра" if eve else "сегодня"), H2))
@@ -729,6 +845,12 @@ def build_pdf(R, path=None, made_at=None):
         E.append(Paragraph("6. Сработал триггер, но отсеяно фильтрами", H2))
         rows = [["Триггер", "Бумага", "Сигнал", "Причина отказа"]] + [[x["trig"], f"{x['t']} · {html.escape(x['name'])}", x["sig"], x["why"]] for x in R["rejected"][:25]]
         E.append(tbl(rows, [0.07, 0.17, 0.4, 0.36]))
+    E.append(Paragraph("Данные и источники: дата, свежесть, проверки", H2))
+    rows = [["Источник", "Данные на", "Статус", "Примечание"]] + [[a, b, {"✓": "в порядке", "!": "с оговоркой", "✗": "нет данных"}[c], d_] for a, b, c, d_ in R["quality"]]
+    E.append(tbl(rows, [0.3, 0.12, 0.1, 0.48]))
+    E.append(Paragraph("Сроки выхода (≈) считаются по будням без учёта праздничных дней биржи. Цены в плане — дневные закрытия ISS с поправкой на сплиты; "
+                       + ("вечером — официальная цена закрытия основной сессии. " if eve else "утром закрытие сверяется с официальной ценой закрытия биржи. ")
+                       + "Если данные не сошлись или устарели, идея не выдаётся или помечается.", SM))
     q = ["Какой триггер сработал — назовите его и числа?", "Кто на другой стороне сделки и почему он ошибается?",
          "Где стоп, по какой формуле, и какой размер из него следует (три числа)?", "Что должно случиться, чтобы признать идею ошибочной?",
          "Вхожу по цене из плана или догоняю?", "Какой результат за последние 3 сделки и что я сейчас чувствую? После 3 убытков подряд — стоп до следующей недели.",
@@ -754,6 +876,8 @@ def caption(R):
     s = head + (f": идей {len(R['ideas'])} — " + ", ".join(f"{x['trig']} {x['t']}" for x in R["ideas"][:6]) if R["ideas"] else ": идей нет")
     if R["shock"]:
         s += ". Рынок в шоке — Т1 запрещён"
+    if R.get("gaps"):
+        s += ". ⚠️ Сводка неполная: " + "; ".join(R["gaps"])[:300]
     extra = [f"наблюдать {len(R['watch'])}", f"отсеяно {len(R['rejected'])}"]
     if R["past"]:
         extra.append(f"прошлые идеи: {len(R['past'])}")
