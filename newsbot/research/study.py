@@ -170,7 +170,7 @@ def load_news(days):
     ev = T.events_all()
     ifx = ifx_events()
     if ifx:
-       ev = ev + tuple(ifx)
+        ev = ev + tuple(ifx)
         nf = ifx_from()
         if nf and "RESEARCH_NEWS_FROM" not in os.environ:
             NEWS_FROM = nf
