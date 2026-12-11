@@ -178,7 +178,15 @@ def load_news(days):
     dd = days.values.astype("datetime64[D]")
     out = {}
     for e in ev:
-        tk = e.get("tk")
+        if isinstance(e, dict):
+            tk = e.get("tk")
+        elif isinstance(e, (list, tuple)) and len(e) > 0 and isinstance(e[0], dict):
+            tk = e[0].get("tk")
+        else:
+            tk = None
+
+        if not tk:
+            continue
         if not tk or tk in ("IMOEX", "@INS", "@REG"):
             continue
         when = dt.datetime.fromtimestamp(e["ts"], dt.timezone.utc).replace(tzinfo=None) + MSK
