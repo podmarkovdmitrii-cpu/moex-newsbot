@@ -23,6 +23,12 @@ jobs:
           python-version: '3.12'
       - name: Библиотеки
         run: pip install --quiet "scikit-learn==1.5.2" pandas numpy matplotlib
+      - name: Сертификаты НУЦ Минцифры (для доступа к Мосбирже)
+        continue-on-error: true
+        run: |
+          for f in russian_trusted_root_ca_pem.crt russian_trusted_sub_ca_pem.crt; do
+            curl -sSfL --max-time 30 "https://gu-st.ru/content/lending/$f" >> "$RUNNER_TEMP/ru_ca.pem" && echo >> "$RUNNER_TEMP/ru_ca.pem"
+          done
       - name: Кэш исторических свечей (из обучения модели аномалий)
         uses: actions/cache/restore@v4
         with:
@@ -48,6 +54,8 @@ jobs:
           CHANNEL_STATE: ${{ github.workspace }}/tmp-state
           RESEARCH_DIR: ${{ github.workspace }}/research-stats
           RESEARCH_HIST: ${{ github.workspace }}/research-hist
+          RU_CA: ${{ runner.temp }}/ru_ca.pem
+          REQUESTS_CA_BUNDLE: ${{ runner.temp }}/ru_ca.pem
           PYTHONWARNINGS: ignore
         run: python newsbot/research/study.py
       - name: Сохранить докачанную историю
