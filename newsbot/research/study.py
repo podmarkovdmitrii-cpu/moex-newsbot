@@ -189,7 +189,14 @@ def load_news(days):
             continue
         if not tk or tk in ("IMOEX", "@INS", "@REG"):
             continue
-        when = dt.datetime.fromtimestamp(e["ts"], dt.timezone.utc).replace(tzinfo=None) + MSK
+            if isinstance(e, (list, tuple)) and len(e) > 0:
+                e = e[0]
+            
+        ts = e.get("ts") if isinstance(e, dict) else None
+        if not ts:
+            continue
+
+        when = dt.datetime.fromtimestamp(ts, dt.timezone.utc).replace(tzinfo=None) + MSK
         key = np.datetime64(when.strftime("%Y-%m-%d"))
         j = int(np.searchsorted(dd, key))
         if j < len(dd) and dd[j] == key and (when.hour, when.minute) >= (18, 45):
