@@ -141,7 +141,7 @@ jobs:
           path: channel-state
           key: channel-state-${{ github.run_id }}
       - name: Запустить следующий цикл (бот работает без перерывов)
-        if: ${{ !cancelled() && vars.BOT_CHAIN != 'off' }}
+        if: ${{ always() && vars.BOT_CHAIN != 'off' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run news-bot.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"
