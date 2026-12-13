@@ -110,7 +110,10 @@ async function http(url, asJson = true) {
       if (r.status === 429) { await sleep(3000 * (k + 1)); continue; }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return asJson ? await r.json() : await r.text();
-    } catch (e) { if (k === 2) throw e; await sleep(1500 * (k + 1)); }
+    } catch (e) { 
+      if (k === 2) throw e; 
+      await sleep(2000 * (k + 1)); 
+    }
   }
 }
 const table = (js, name) => { const t = js[name] || {}; return (t.data || []).map(r => Object.fromEntries((t.columns || []).map((c, i) => [c, r[i]]))); };
@@ -344,6 +347,13 @@ async function newsMessages(S, clusters) {
       await tg(`${c.official ? '🏛' : '📰'} <b>${c.official ? 'Официально' : 'Важная новость'}</b> — ${tickers}\n${esc(c.first.tx.slice(0, 400))}\n\n🔗 <a href="${c.first.link}">${esc(c.first.ch)}</a> · ${srcLine(c)}\n${effectLine(c)}`, true);
     }
   }
+  // Очистка старых бесполезных кластеров (тип tone без новостей), чтобы они не проверялись вечно
+for (const key of Object.keys(S.cl)) {
+  const c = S.cl[key];
+  if (c.key.endsWith('|tone') && !c.sent.imp && !c.sent.rumor && Date.now()/1000 - c.ts > 3600) {
+    delete S.cl[key];
+  }
+}
   S.newsCount += sent;
 }
 
