@@ -7,9 +7,7 @@ on:
   # переменная репозитория BOT_CHAIN = off (Settings → Secrets and variables → Actions → Variables).
   schedule:
     - cron: '0 */3 * * *'
-  push:
-    paths:
-      - '.github/workflows/news-bot.yml'   # после изменения этого файла цепочка стартует сразу
+  # после изменения этого файла цепочка стартует сразу
   workflow_dispatch:
 
 concurrency:
@@ -141,7 +139,7 @@ jobs:
           path: channel-state
           key: channel-state-${{ github.run_id }}
       - name: Запустить следующий цикл (бот работает без перерывов)
-        if: ${{ always() && vars.BOT_CHAIN != 'off' }}
+        if: ${{ success() && vars.BOT_CHAIN != 'off' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run news-bot.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"
