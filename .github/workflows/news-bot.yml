@@ -6,7 +6,7 @@ on:
   # только «сторож»: если цепочка оборвалась, ближайший срабатывающий cron её перезапустит. Остановить цепочку —
   # переменная репозитория BOT_CHAIN = off (Settings → Secrets and variables → Actions → Variables).
   schedule:
-    - cron: '4,34 * * * *'
+    - cron: '0 */3 * * *'
   push:
     paths:
       - '.github/workflows/news-bot.yml'   # после изменения этого файла цепочка стартует сразу
@@ -82,7 +82,7 @@ jobs:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           ANOM_MODELS: ${{ github.workspace }}/anomaly-models
           PYTHON: python
-          NEWS_LOOP_MIN: '110'
+          NEWS_LOOP_MIN: '90'
           CHANNEL_SCHED: '1'
           CHANNEL_STATE_DIR: ${{ github.workspace }}/channel-state
           RESEARCH_STATS: ${{ github.workspace }}/research-stats
