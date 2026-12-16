@@ -74,7 +74,7 @@ jobs:
           NEWS_PER_DAY: '30'
           TG_PUBLIC_CHAT: ${{ vars.TG_PUBLIC_CHAT }}
           PUBLIC_PER_DAY: '40'
-          LLM_BASE_URL: ${{ vars.LLM_BASE_URL || 'https://lenec.tech' }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL || 'https://api.klinch.cloud/v1' }}
           LLM_MODEL: ${{ vars.LLM_MODEL || 'claude-opus-5-5' }}
           LLM_AUTH: ${{ vars.LLM_AUTH }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
