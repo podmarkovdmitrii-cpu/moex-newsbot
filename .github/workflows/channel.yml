@@ -70,7 +70,7 @@ jobs:
           NEWS_STATE: ${{ github.workspace }}/newsbot-state
           CHANNEL_STATE: ${{ github.workspace }}/channel-state
           RU_CA: ${{ runner.temp }}/ru_ca.pem
-          LLM_BASE_URL: ${{ vars.LLM_BASE_URL || 'https://api.klinch.cloud/v1' }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL || 'https://api.klinch.cloud' }}
           LLM_MODEL: ${{ vars.LLM_MODEL || 'claude-opus-5-5' }}
           LLM_AUTH: ${{ vars.LLM_AUTH }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
