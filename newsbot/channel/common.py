@@ -102,7 +102,7 @@ def ru_ctx():
     return _RU_CTX
 
 
-def http_get(url, timeout=30, tries=3, headers=None):
+def http_get(url, timeout=15, tries=2, headers=None):
     last = None
     ctx = ru_ctx() if "tbank.ru" in url or "tinkoff.ru" in url or "moex.com" in url else None   # iss.moex.com тоже: цепочка с НУЦ Минцифры
     for k in range(tries):
@@ -164,7 +164,11 @@ def iss(path, **params):
                 + " — 15 минут беру бесплатный ISS с задержкой" + (": " + str(err)[:120] if err else ""))
         if js is not None:  # медленный, но ответ есть — используем
             return js
-    return json.loads(http_get(ISS + path + q).decode("utf-8"))
+    try:
+        return json.loads(http_get(ISS + path + q).decode("utf-8"))
+    except Exception as e:  # noqa: BLE001
+        log("ISS: не удалось загрузить", path, str(e)[:120])
+        return {}
 
 
 def table(js, name):
