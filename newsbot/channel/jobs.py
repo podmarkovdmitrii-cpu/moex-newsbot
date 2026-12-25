@@ -64,15 +64,19 @@ def next_cbr():
 def liquid_shares(n=30):
     if DEMO:
         return [dict(SECID=t, VALTODAY=1e9, LAST=100, LASTTOPREVPRICE=0) for t in ["SBER", "GAZP", "LKOH", "YDEX", "T", "ROSN", "VTBR", "GMKN", "NVTK", "PLZL"]]
-    js = iss("engines/stock/markets/shares/boards/TQBR/securities.json", **{"iss.only": "marketdata,securities", "marketdata.columns": "SECID,LAST,LASTTOPREVPRICE,VALTODAY,OPEN,HIGH,LOW,SYSTIME,TRADINGSTATUS",
-                                                                              "securities.columns": "SECID,SHORTNAME,PREVPRICE,DECIMALS,INSTRID"})
-    # на TQBR теперь торгуются и биржевые фонды (INSTRID IFTF и др.) — оставляем только акции и расписки (EQIN)
+    try:
+        js = iss("engines/stock/markets/shares/boards/TQBR/securities.json", **{
+            "iss.only": "marketdata,securities",
+            "marketdata.columns": "SECID,LAST,LASTTOPREVPRICE,VALTODAY,OPEN,HIGH,LOW,SYSTIME,TRADINGSTATUS",
+            "securities.columns": "SECID,SHORTNAME,PREVPRICE,DECIMALS,INSTRID"})
+    except Exception as e:  # noqa: BLE001
+        log("liquid_shares: ISS недоступен", str(e)[:120])
+        return []
     names = {r["SECID"]: r for r in table(js, "securities") if (r.get("INSTRID") or "EQIN") == "EQIN"}
     md = [dict(r, NAME=names[r["SECID"]].get("SHORTNAME", r["SECID"]), PREVPRICE=names[r["SECID"]].get("PREVPRICE"))
           for r in table(js, "marketdata") if r.get("VALTODAY") and r["SECID"] in names]
     md.sort(key=lambda r: -(r["VALTODAY"] or 0))
     return md[:n]
-
 
 def fetch_trades(secid, market, last=None, max_pages=150):
     """Сделки дня по бумаге с признаком агрессора (B — покупка по рынку, S — продажа). Инкрементально от номера last."""
