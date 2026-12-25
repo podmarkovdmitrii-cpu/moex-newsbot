@@ -17,41 +17,31 @@ const AI = require('./ai.js');
 
 const HERE = __dirname;
 const STATE_DIR = process.env.STATE_DIR || path.join(HERE, 'state');
-N.linkLog(STATE_DIR); // ревизор связей «новость → бумага» пишет снятые связи в STATE_DIR/linkcheck_log.jsonl
+N.linkLog(STATE_DIR);
 const STATE_FILE = path.join(STATE_DIR, 'newsbot.json');
 const DRY = process.argv.includes('--dry-run') || !process.env.TG_TOKEN;
-const FIXTURE = process.env.BOT_FIXTURE || null; // для проверки без сети: файл с сохранёнными ответами
+const FIXTURE = process.env.BOT_FIXTURE || null;
 const CAPITAL = +(process.env.BOT_CAPITAL || 100000);
 const ISS = 'https://iss.moex.com/iss/';
 const STRAT = JSON.parse(fs.readFileSync(path.join(HERE, 'strategy.json'), 'utf8'));
-// Вторая стратегия рядом со сборной (проверка №35): те же сделки, что у модели v3, но половинный размер на реальном счёте — риск 0,5% на сделку,
-// ≤17% капитала на позицию, v3 ≤50% (виртуальный счёт модели считается в полном размере). Доля позиций в signals.json (w) — уже с V3_SCALE;
-// общий потолок загрузки 150% (вместе со сборной) соблюдает idea_scan.py: блокирует новые сделки сборной, а с V3CAP_SINCE (29.11.2026) и урезает новые входы v3 до остатка (V3_HARD_CAP, учёт по взятой доле). №36: уменьшать параметры движка нельзя — меняется набор сделок (+6,5% вместо +8,8%/год).
 const V3_SCALE = +(process.env.V3_SCALE || 0.5);
-const WKD = d => { const w = new Date(d + 'T12:00:00Z').getUTCDay(); return w === 0 || w === 6; }; // суббота/воскресенье
+const WKD = d => { const w = new Date(d + 'T12:00:00Z').getUTCDay(); return w === 0 || w === 6; };
 const WEIGHTS = JSON.parse(fs.readFileSync(path.join(HERE, 'weights.json'), 'utf8'));
 const RELIAB = fs.existsSync(path.join(HERE, 'reliability.json')) ? JSON.parse(fs.readFileSync(path.join(HERE, 'reliability.json'), 'utf8')) : {};
 const DIVS = JSON.parse(fs.readFileSync(path.join(HERE, 'divhist.json'), 'utf8'));
 const UNIVERSE = 'SBER SBERP GAZP LKOH ROSN NVTK GMKN YDEX T PLZL TATN TATNP SNGS SNGSP VTBR MGNT CHMF PHOR NLMK ALRS MOEX MTSS X5 IRAO RUAL AFLT OZON VKCO SMLT AFKS MAGN HEAD POSI SVCB BSPB UGLD ENPG SIBN TRNFP PIKK FLOT SGZH BELU MTLR HYDR FEES RTKM CBOM RAGR LENT MVID LSRG AKRN NMTP UPRO MSNG RASP KMAZ SELG BANEP GCHE'.split(' ');
 const KNOWN = new Set(UNIVERSE.concat(['IMOEX']));
-const KNOWN_NEWS = new Set(UNIVERSE.concat(Object.keys(N.ALIASES))); // новости: и 2–3 эшелон
+const KNOWN_NEWS = new Set(UNIVERSE.concat(Object.keys(N.ALIASES)));
 
-// ---------- каналы: тип источника и как часто проверять ----------
 const CHANNELS = {
-  // официальные
   centralbank_russia: 'офиц', minfin: 'офиц', government_rus: 'офиц', duma_gov_ru: 'офиц', mid_russia: 'офиц', moscowexchangeofficial: 'офиц',
-  // агентства и деловые СМИ
   interfaxonline: 'агентство', ifax_go: 'агентство', prime1: 'агентство', tass_agency: 'агентство', rbc_news: 'СМИ', vedomosti: 'СМИ', kommersant: 'СМИ',
   frank_media: 'СМИ', banksta: 'СМИ', economica: 'СМИ', cbonds: 'СМИ',
-  // рыночные ленты
   markettwits: 'лента', headlines_for_traders: 'лента', cbrstocks: 'лента', finamalert: 'лента', smartlabnews: 'лента', AK47pfl: 'лента', bcs_express: 'лента',
   tb_invest_official: 'лента', russianmacro: 'лента', if_stocks: 'лента',
-  // авторские каналы инвесторов
   bitkogan: 'автор', harmfulinvestor: 'автор', mozgovikresearch: 'автор', pravdainvest: 'автор', invest_or_lost: 'автор', investheroes: 'автор',
-  // ведомства и официальные лица (заявления о экономике, санкциях, переговорах) — для паблика
   minec_russia: 'офиц', minenergo_official: 'офиц', minpromtorg_ru: 'офиц', fnsru: 'офиц', rosstat_official: 'офиц', news_kremlin: 'политик',
   MariaVladimirovnaZakharova: 'политик', medvedev_telegram: 'политик', vv_volodin: 'политик', kadmitriev: 'политик',
-  // ещё СМИ, брокеры и официальные каналы компаний (22.10.2026)
   forbesrussia: 'СМИ', thebell_io: 'СМИ', bloomberg_ru: 'СМИ', expert_ra: 'СМИ',
   sberinvestments: 'лента', alfa_investments: 'лента', omyinvestments: 'лента', bcs_world_of_investments: 'лента', alorbroker: 'лента', investfuture: 'лента', dohod: 'лента',
   if_market_news: 'лента', oilfly: 'лента',
@@ -79,15 +69,11 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
 // ---------- сеть ----------
 let FIX = null;
-// ISS реального времени через подписку ALGOPACK (apim.moex.com): бесплатный iss.moex.com отдаёт торговые данные с задержкой 15 минут.
-// Сертификат apim — НУЦ Минцифры (NODE_EXTRA_CA_CERTS в workflow). При ошибках и медленных ответах — бесплатный ISS, после 3 подряд пауза 15 минут.
 const APIM = { fail: 0, until: 0, said: false };
 async function http(url, asJson = true) {
   if (FIXTURE) { FIX = FIX || JSON.parse(fs.readFileSync(FIXTURE, 'utf8')); const k = Object.keys(FIX).find(k => url.startsWith(k)); if (!k) throw new Error('нет в фикстуре: ' + url); return asJson ? FIX[k] : FIX[k]; }
   const tok = (process.env.ALGOPACK_TOKEN || '').trim();
   if (tok && url.startsWith(ISS + 'engines/') && Date.now() >= APIM.until) {
-    // один запрос к apim — не дольше 8 с; ошибка или ответ дольше 6 с — сбой; 3 сбоя подряд — 15 минут бесплатный ISS
-    // (13.11 apim зависал по 30–60 с на запрос, и посты не укладывались в 20 минут)
     const t0 = Date.now();
     let out = null, err = null;
     try {
@@ -101,17 +87,17 @@ async function http(url, asJson = true) {
       if (!APIM.said) { APIM.said = true; log('ISS: данные Мосбиржи в реальном времени через ALGOPACK (без 15-минутной задержки)'); }
       return out;
     }
-    if (++APIM.fail >= 3) { APIM.until = Date.now() + 900e3; APIM.fail = 0; log('ISS реального времени (ALGOPACK)', out !== null ? 'отвечает медленно' : 'недоступен', '— 15 минут беру бесплатный ISS', err ? ((err.cause && err.cause.code) || err.message) : ''); }
+    if (++APIM.fail >= 3) { APIM.until = Date.now() + 3600e3; APIM.fail = 0; log('ISS реального времени (ALGOPACK)', out !== null ? 'отвечает медленно' : 'недоступен', '— 1 час беру бесплатный ISS', err ? ((err.cause && err.cause.code) || err.message) : ''); }
     if (out !== null) return out;
   }
-  for (let k = 0; k < 3; k++) {
+  for (let k = 0; k < 2; k++) {
     try {
-      const r = await fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (moex-newsbot)' }, signal: AbortSignal.timeout(20000) });
+      const r = await fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (moex-newsbot)' }, signal: AbortSignal.timeout(10000) });
       if (r.status === 429) { await sleep(3000 * (k + 1)); continue; }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return asJson ? await r.json() : await r.text();
     } catch (e) { 
-      if (k === 2) throw e; 
+      if (k === 1) throw e; 
       await sleep(2000 * (k + 1)); 
     }
   }
@@ -163,17 +149,15 @@ async function collectNews(S) {
       const last = S.seen[ch] || 0;
       const fresh = posts.filter(p => p.id > last && Date.now() / 1000 - p.ts < 6 * 3600);
       if (posts.length) S.seen[ch] = Math.max(last, ...posts.map(p => p.id));
-      if (!last) continue; // первый запуск: только запоминаем последние id, без рассылки старого
+      if (!last) continue;
       items.push(...fresh);
     } catch (e) { log('канал', ch, e.message); }
     await sleep(250);
   }
-  // разметка (список акций Мосбиржи обновляется раз в день: новые бумаги получают названия, старые тикеры отсеиваются)
   try { await NC.refreshTickers(STATE_DIR); for (const t of Object.keys(N.ALIASES)) KNOWN_NEWS.add(t); } catch (e) { log('список акций:', e.message); }
   return items.map(p => {
     const c = N.classify(p.tx);
     let tks = N.subjectTickers(p.tx, KNOWN_NEWS).filter(t => t !== 'IMOEX');
-    // тикер должен быть субъектом события в тексте (а не случайным словом: «самолёт» в новости об Иране ≠ $SMLT) и торговаться на Мосбирже
     const tys = c.types.map(t => t[0]);
     tks = tks.filter(t => (tys.length ? tys : [null]).some(ty => NC.tickerInContext(t, p.tx, ty).ok));
     const types = c.types.length ? c.types : (tks.length && c.s ? [['tone', 0]] : []);
@@ -187,8 +171,7 @@ async function collectNews(S) {
   });
 }
 
-
-// ---------- региональные события: инцидент + регион активов компаний (anomaly/regions.json) → журнал для моделей и постов ----------
+// ---------- региональные события ----------
 let REGX = null;
 function regInit() {
   if (REGX) return REGX;
@@ -213,11 +196,7 @@ function logRegional(S, items) {
     try { fs.appendFileSync(path.join(STATE_DIR, 'news_log.jsonl'), JSON.stringify({ tk: '@REG', ts: p.ts, regs, ind: X.ind.test(t) ? 1 : 0, ch: p.ch, tx: t.slice(0, 300) }) + '\n'); } catch (e) { /* не критично */ }
   }
 }
-// ---------- фон рынка для сделок: геополитика (новости), ОФЗ (RGBI) ----------
-// Проверка на истории сделок стратегии 2016–2026: лонги, открытые на всплеске новостей об эскалации (z > 1)
-// или когда ОФЗ за 5 дней подешевели больше чем на 1% (RGBI), в среднем почти ничего не приносили. Для таких лонгов риск
-// сделки уменьшается (STRAT.ctxRisk): годовых 7,0% → 9,3%, PF 1,52 → 1,70, просадка не выше (обе половины периода лучше).
-const GEO_BASE = { mean: -0.0097, sd: 0.0547 }; // распределение по архиву новостей 2025–2026, пока своей истории < 60 дней
+const GEO_BASE = { mean: -0.0097, sd: 0.0547 };
 function logGeo(S, items) {
   S.geoDay = S.geoDay || {};
   for (const p of items || []) {
@@ -229,7 +208,7 @@ function logGeo(S, items) {
   const old = new Date(Date.now() - 400 * 86400e3).toISOString().slice(0, 10);
   for (const d of Object.keys(S.geoDay)) if (d < old) delete S.geoDay[d];
 }
-function geoRatio(S, d) { // три календарных дня до d (без самого d)
+function geoRatio(S, d) {
   let e = 0, p = 0, n = 0;
   for (let k = 1; k <= 3; k++) { const g = (S.geoDay || {})[new Date(Date.parse(d) - k * 86400e3).toISOString().slice(0, 10)]; if (g) { e += g.e; p += g.p; n += g.n; } }
   return n >= 15 ? (e - p) / Math.max(n, 20) : null;
@@ -241,16 +220,15 @@ function geoZ(S, d) {
   if (hist.length >= 60) { mean = hist.reduce((a, x) => a + x, 0) / hist.length; sd = Math.sqrt(hist.reduce((a, x) => a + (x - mean) ** 2, 0) / hist.length) || sd; }
   return (r - mean) / sd;
 }
-// флаги фона на каждый день (до открытия): фиксируются один раз и дальше не меняются, чтобы пересчёт счёта был стабильным
 function marketCtx(S, days, rgbi) {
   S.ctxHist = S.ctxHist || {};
-  if (!rgbi || rgbi.length < 10) return S.ctxHist; // без котировок ОФЗ флаги не фиксируем
+  if (!rgbi || rgbi.length < 10) return S.ctxHist;
   const rg = new Map(rgbi.map(r => [r[0], r[4]])), rd = rgbi.map(r => r[0]);
   for (const d of days.slice(-5)) {
     if (S.ctxHist[d] !== undefined) continue;
     const w = [], z = geoZ(S, d);
     if (z !== null && z > 1) w.push(`всплеск новостей об эскалации (z ${fmt(z, 1)})`);
-    const j = rd.findIndex(x => x >= d); const k = (j < 0 ? rd.length : j) - 1; // последнее закрытие до d
+    const j = rd.findIndex(x => x >= d); const k = (j < 0 ? rd.length : j) - 1;
     if (k >= 5) { const r5 = rg.get(rd[k]) / rg.get(rd[k - 5]) - 1; if (r5 < -0.01) w.push(`ОФЗ дешевеют (RGBI ${fmt(r5 * 100, 1)}% за 5 дн.)`); }
     S.ctxHist[d] = w.join('; ');
   }
@@ -259,7 +237,7 @@ function marketCtx(S, days, rgbi) {
   return S.ctxHist;
 }
 
-// ---------- сценарии сделки (модель anomaly/scenario.py через jobs.py trade_prob) ----------
+// ---------- сценарии сделки ----------
 function tradeScen(t, side, entry, stop, take, hz) {
   try {
     const out = require('child_process').execFileSync(process.env.PYTHON || 'python3', [path.join(HERE, 'channel', 'jobs.py'), 'trade_prob', t, String(side), String(entry), String(stop), take ? String(take) : '0', String(hz || 10)],
@@ -268,7 +246,6 @@ function tradeScen(t, side, entry, stop, take, hz) {
     return line ? JSON.parse(line.slice(10)) : null;
   } catch (e) { log('сценарии сделки: ошибка', e.message.slice(0, 200)); return null; }
 }
-// кластеры: одна новость в разных каналах (бумага + тип в окне 12 часов) — так считаем подтверждение
 function cluster(S, items) {
   S.cl = S.cl || {};
   const now = Date.now() / 1000;
@@ -281,9 +258,7 @@ function cluster(S, items) {
       if (c && p.ts - c.ts > 12 * 3600) c = null;
       if (!c) {
         c = S.cl[key] = { key, ts: p.ts, first: { ch: p.ch, link: p.link, tx: p.tx.slice(0, 1200), rumor: p.rumor }, srcs: {}, rumorOnly: true, sent: {}, score: p.score, best: p.best, tks: p.tks, official: p.official };
-        // для новостного фильтра стратегии: одна новость = одно событие (как в исследовании)
         const tk = key.split('|')[0];
-        // журнал событий для модели аномалий (продолжение исторического ряда новостей)
         try {
           fs.appendFileSync(path.join(STATE_DIR, 'news_log.jsonl'), JSON.stringify({ tk: tk === 'РЫНОК' ? 'IMOEX' : tk, ts: p.ts, ty: key.split('|')[1], s: Math.sign(p.score || 0), rum: p.rumor ? 1 : 0, off: p.official ? 1 : 0, tx: p.tx.slice(0, 300) }) + '\n');
         } catch (e) { /* журнал не критичен */ }
@@ -327,33 +302,29 @@ async function newsMessages(S, clusters) {
     const [tk, ty] = c.key.split('|');
     const n = Object.keys(c.srcs).length;
     const tickers = tk === 'РЫНОК' ? 'весь рынок' : c.tks.map(t => '$' + t).join(' ');
-    // 1) ранняя новость / слух: показываем сразу, отдельно, со ссылкой
     if (c.first.rumor && !c.sent.rumor && tk !== 'РЫНОК' && ty !== 'tone' && STRONG_RUMOR.test(c.first.tx)) {
       c.sent.rumor = true; if (firstLinkSent) continue; done.add(c.first.link); S.sentLinks.push(c.first.link); sent++;
       await tg(`⚡️ <b>Ранняя новость (не подтверждена)</b> — ${tickers}\n${esc(c.first.tx.slice(0, 350))}\n\n🔗 <a href="${c.first.link}">${esc(c.first.ch)}</a> · ${srcLine(c)}\n${effectLine(c)}${relLine(c.first.ch)}\n<i>Слух или данные «источников»: может не подтвердиться. Не рекомендация.</i>`, true);
       continue;
     }
-    // 2) подтверждение ранней новости
     if (c.sent.rumor && !c.sent.confirm && (n >= 3 || !c.rumorOnly)) {
       c.sent.confirm = true; sent++;
       const offLink = Object.entries(c.srcs).find(([ch, x]) => !x.rumor);
       await tg(`✔️ <b>Подтверждено</b> — ${tickers}: ${esc(TYPE_RU[ty] || ty)}\n${srcLine(c)}${offLink ? `\n🔗 <a href="${offLink[1].link}">${esc(offLink[0])}</a>` : ''}\nОт первого сообщения прошло ${Math.round((Date.now() / 1000 - c.ts) / 60)} мин.`, true);
       continue;
     }
-    // 3) важная новость (официальная или с заметной исторической реакцией)
     const important = (Math.abs(c.score) >= 0.25 && n >= 1) || (c.official && (tk !== 'РЫНОК' || /^cbr_|^geo_|^tax|^sanctions/.test(ty)));
     if (important && !c.sent.imp && !c.first.rumor) {
       c.sent.imp = true; if (firstLinkSent) continue; done.add(c.first.link); S.sentLinks.push(c.first.link); sent++;
       await tg(`${c.official ? '🏛' : '📰'} <b>${c.official ? 'Официально' : 'Важная новость'}</b> — ${tickers}\n${esc(c.first.tx.slice(0, 400))}\n\n🔗 <a href="${c.first.link}">${esc(c.first.ch)}</a> · ${srcLine(c)}\n${effectLine(c)}`, true);
     }
   }
-  // Очистка старых бесполезных кластеров (тип tone без новостей), чтобы они не проверялись вечно
-for (const key of Object.keys(S.cl)) {
-  const c = S.cl[key];
-  if (c.key.endsWith('|tone') && !c.sent.imp && !c.sent.rumor && Date.now()/1000 - c.ts > 3600) {
-    delete S.cl[key];
+  for (const key of Object.keys(S.cl)) {
+    const c = S.cl[key];
+    if (c.key.endsWith('|tone') && !c.sent.imp && !c.sent.rumor && Date.now()/1000 - c.ts > 3600) {
+      delete S.cl[key];
+    }
   }
-}
   S.newsCount += sent;
 }
 
@@ -361,17 +332,42 @@ for (const key of Object.keys(S.cl)) {
 async function dailyCandles(S, today) {
   if (S.candles && S.candles.date === today && S.candles.data) return S.candles.data;
   const start = new Date(Date.parse(S.start) - 420 * 86400e3).toISOString().slice(0, 10);
-  const data = { sec: {}, imoex: [], lot: {} };
+  const data = { sec: {}, imoex: [], rgbi: [], lot: {} };
   const get = async (p) => { let out = [], st = 0; for (;;) { const js = await http(`${ISS}${p}?interval=24&from=${start}&start=${st}&iss.meta=off&candles.columns=open,close,high,low,value,begin`); const rows = table(js, 'candles'); out = out.concat(rows); if (rows.length < 500) break; st += rows.length; } return out; };
+  let fails = 0;
   for (const t of UNIVERSE) {
-    try { data.sec[t] = (await get(`engines/stock/markets/shares/boards/TQBR/securities/${t}/candles.json`)).filter(r => r.begin.slice(0, 10) < today).map(r => [r.begin.slice(0, 10), r.open, r.high, r.low, r.close, r.value]); } catch (e) { log('свечи', t, e.message); }
+    try {
+      data.sec[t] = (await get(`engines/stock/markets/shares/boards/TQBR/securities/${t}/candles.json`))
+        .filter(r => r.begin.slice(0, 10) < today)
+        .map(r => [r.begin.slice(0, 10), r.open, r.high, r.low, r.close, r.value]);
+      fails = 0;
+    } catch (e) {
+      log('свечи', t, e.message);
+      fails++;
+      if (fails >= 5) {
+        log('свечи: 5 бумаг подряд не загрузились — ISS недоступен, прерываю');
+        break;
+      }
+    }
     await sleep(120);
   }
-  data.imoex = (await get('engines/stock/markets/index/securities/IMOEX/candles.json')).filter(r => r.begin.slice(0, 10) < today).map(r => [r.begin.slice(0, 10), r.open, r.high, r.low, r.close, 0]);
-  try { data.rgbi = (await get('engines/stock/markets/index/securities/RGBI/candles.json')).filter(r => r.begin.slice(0, 10) < today).map(r => [r.begin.slice(0, 10), r.open, r.high, r.low, r.close, 0]); } catch (e) { log('RGBI:', e.message); data.rgbi = []; }
-  const js = await http(`${ISS}engines/stock/markets/shares/boards/TQBR/securities.json?iss.meta=off&iss.only=securities&securities.columns=SECID,LOTSIZE,SHORTNAME,DECIMALS`);
-  for (const r of table(js, 'securities')) data.lot[r.SECID] = { lot: r.LOTSIZE || 1, name: r.SHORTNAME, dec: r.DECIMALS ?? 2 };
-  S.candles = { date: today, data };
+  try {
+    data.imoex = (await get('engines/stock/markets/index/securities/IMOEX/candles.json'))
+      .filter(r => r.begin.slice(0, 10) < today)
+      .map(r => [r.begin.slice(0, 10), r.open, r.high, r.low, r.close, 0]);
+  } catch (e) { log('свечи IMOEX:', e.message); }
+  try {
+    data.rgbi = (await get('engines/stock/markets/index/securities/RGBI/candles.json'))
+      .filter(r => r.begin.slice(0, 10) < today)
+      .map(r => [r.begin.slice(0, 10), r.open, r.high, r.low, r.close, 0]);
+  } catch (e) { log('RGBI:', e.message); data.rgbi = []; }
+  try {
+    const js = await http(`${ISS}engines/stock/markets/shares/boards/TQBR/securities.json?iss.meta=off&iss.only=securities&securities.columns=SECID,LOTSIZE,SHORTNAME,DECIMALS`);
+    for (const r of table(js, 'securities')) data.lot[r.SECID] = { lot: r.LOTSIZE || 1, name: r.SHORTNAME, dec: r.DECIMALS ?? 2 };
+  } catch (e) { log('список бумаг:', e.message); }
+  if (data.imoex.length >= 20 && Object.values(data.sec).some(rows => rows.length >= 60)) {
+    S.candles = { date: today, data };
+  }
   return data;
 }
 async function todayBars(today) {
@@ -385,7 +381,7 @@ async function todayBars(today) {
   } catch (e) { log('котировки дня:', e.message); }
   return out;
 }
-function divAdjust(t, rows) { // множитель поправки на дивиденды (как в приложении): индикаторы без «гэпов отсечек»
+function divAdjust(t, rows) {
   const ev = [], idx = new Map(rows.map((r, i) => [r[0], i]));
   for (const [d, v] of DIVS[t] || []) { const i = idx.get(d); if (i > 0 && v / rows[i - 1][4] > 0 && v / rows[i - 1][4] < 0.25) ev.push([i, v]); }
   const f = new Array(rows.length).fill(1); let k = 1, e = ev.length - 1;
@@ -395,8 +391,8 @@ function divAdjust(t, rows) { // множитель поправки на див
 function runStrategy(S, data, live, today) {
   const sec = {}, div = {}, fac = {}, lots = {};
   for (const [t, rows0] of Object.entries(data.sec)) {
-    let rows = rows0.slice(); if (live.sec[t] && !WKD(today)) rows.push(live.sec[t]); // торги выходного дня в расчёт v3 не идут (модель проверена на будних сессиях)
-    rows = RG.splitAdjust(rows);   // аудит P2-3: сплит/консолидация — как в исследованиях (common.adjust_splits), до дивидендов и индикаторов
+    let rows = rows0.slice(); if (live.sec[t] && !WKD(today)) rows.push(live.sec[t]);
+    rows = RG.splitAdjust(rows);
     if (rows.length < 60) continue;
     const A = divAdjust(t, rows);
     sec[t] = rows.map((r, i) => [r[0], r[1] * A.f[i], r[2] * A.f[i], r[3] * A.f[i], r[4] * A.f[i], r[5]]);
@@ -404,7 +400,6 @@ function runStrategy(S, data, live, today) {
   }
   const X = data.imoex.slice(); if (live.imoex && !WKD(today)) X.push(live.imoex);
   const days = X.map(r => r[0]);
-  // новостные события → сигнальный день (вход на открытии следующего дня после публикации, как в исследовании)
   const sig = {};
   for (const e of S.newsEv || []) {
     const m = new Date((e.ts + 3 * 3600) * 1000), d = m.toISOString().slice(0, 10), hm = m.toISOString().slice(11, 16);
@@ -441,7 +436,6 @@ async function tradeMessages(S, res, data) {
   const key = p => p.t + '@' + p.d0;
   const openNow = new Map(r.open.map(p => [key(p), p]));
   S.open = S.open || {};
-  // новые позиции
   for (const [k, p] of openNow) {
     if (S.open[k]) continue;
     const lot = (data.lot[p.t] || {}).lot || 1, entry = raw(p.t, p.d0, p.entry), stop = entry * (1 - p.side * STRAT.stopPct);
@@ -457,7 +451,6 @@ async function tradeMessages(S, res, data) {
       `Вход ≈ <b>${fmt(entry, 2)}</b> · стоп ${fmt(stop, 2)} (−${fmt(STRAT.stopPct * 100, 0)}%)${p.take ? ` · цель ${fmt(raw(p.t, p.d0, p.take), 2)}` : ''}\n` +
       `Риск сделки — ${fmt(risk / eq * 100, 1)}% модельного счёта.\nПочему: ${esc((p.why || [])[0] || '')}\nРежим рынка: ${REG_RU[res.regime]}\n${filterLine(p)}\n${sc && sc.text ? sc.text + '\n' : ''}Стратегия «${esc(STRAT.name)}» — виртуальный счёт, сделки публикуются для прозрачной статистики.\n#${p.t} #модельный_портфель`);
   }
-  // закрытые позиции
   for (const k of Object.keys(S.open)) {
     if (openNow.has(k)) continue;
     const o = S.open[k];
@@ -470,7 +463,6 @@ async function tradeMessages(S, res, data) {
     }
     delete S.open[k];
   }
-  // вечером — сигналы на завтра (один раз в день)
   const hm = nowMsk().toISOString().slice(11, 16), today = dayStrMsk();
   if (hm >= '19:00' && S.sigDay !== today) {
     S.sigDay = today;
@@ -479,7 +471,6 @@ async function tradeMessages(S, res, data) {
   }
 }
 
-// ---------- сигналы и список наблюдения для утреннего плана паблика (state/signals.json) ----------
 function writeSignals(S, res, data, today) {
   const { r, D, raw, to } = res;
   const I = RG.I, d = D.days[to];
@@ -512,20 +503,14 @@ function writeSignals(S, res, data, today) {
     scale: V3_SCALE, riskPct: STRAT.riskPct * V3_SCALE,
     pend: (r.pendEntries || []).map(q => { const c = D.S[q.t].c[to]; return { t: q.t, name: name(q.t), side: q.side, fam: q.m.fam, why: q.why, entry: rr(q.t, c), stop: rr(q.t, c * (1 - q.side * STRAT.stopPct)), take: q.m.take ? rr(q.t, c * (1 + q.side * q.m.take * STRAT.stopPct)) : null }; }),
     watch: watch.slice(0, 14),
-    closed: tr.map(x => [x.t, x.fam, x.d0, x.d1, +x.ret.toFixed(4), Math.round(x.pnl)]),   // для справочной строки «риск v3 по модулям» (худший месяц, серия убытков)
+    closed: tr.map(x => [x.t, x.fam, x.d0, x.d1, +x.ret.toFixed(4), Math.round(x.pnl)]),
     recent: tr.slice(-10).map(x => ({ t: x.t, side: x.side, fam: x.fam, d0: x.d0, d1: x.d1, days: x.days, entry: raw(x.t, x.d0, x.entry), exit: raw(x.t, x.d1, x.exit), slip: x.slip, ret: x.ret, r: x.r, pnl: x.pnl, reason: x.reason })),
   };
   fs.mkdirSync(STATE_DIR, { recursive: true });
   fs.writeFileSync(path.join(STATE_DIR, 'signals.json'), JSON.stringify(out));
 }
 
-// ---------- главный цикл ----------
-
-// ---------- расписание постов паблика (jobs.py) внутри постоянно работающего бота ----------
-// Расписание GitHub (cron) в последние дни запаздывает на часы и пропускает запуски — посты выходили с задержкой и пачкой.
-// Поэтому плановые посты запускает сам бот: он работает непрерывно (цепочка запусков news-bot.yml), раз в цикл сверяет время
-// по UTC со списком SCHED из channel/jobs.py и запускает пост, который пора опубликовать. Пропущенный слот публикуется,
-// только если опоздание небольшое (иначе пост устарел и не нужен — лучше пропустить, чем выдать пачку старых постов).
+// ---------- расписание постов паблика ----------
 let CH_CRONS = null;
 function chCrons() {
   if (CH_CRONS) return CH_CRONS;
@@ -556,7 +541,7 @@ function channelTick(S) {
   S.chDone = S.chDone || {};
   for (const k of Object.keys(S.chDone)) if (now - S.chDone[k] > 3 * 86400e3) delete S.chDone[k];
   const from = Math.max(S.chLast ? S.chLast + 60e3 : 0, now - 120 * 60e3);
-  const due = new Map(); // режим → самый поздний слот (из нескольких пропущенных «потоков» публикуем один, последний)
+  const due = new Map();
   for (let t = from; t <= now; t += 60e3) {
     const d = new Date(t);
     for (const { cron, mode } of chCrons()) {
@@ -571,8 +556,6 @@ function channelTick(S) {
     }
   }
   S.chLast = now;
-  // пост запускается отдельным процессом, чтобы цикл новостей не ждал (сбор потоков с Мосбиржи иногда идёт 5–10 минут);
-  // одновременно — только один пост, следующий из очереди стартует, когда предыдущий закончится
   S.chQueue = (S.chQueue || []).concat([...due.entries()].sort((a, b) => a[1].t - b[1].t).map(([mode, x]) => Object.assign({ mode }, x)));
   for (const x of S.chQueue) S.chDone[x.key] = S.chDone[x.key] || now;
   channelRun(S);
@@ -585,7 +568,6 @@ function channelRun(S) {
       log('паблик:', k.mode, 'идёт дольше 20 мин — остановлен');
       try { k.p.kill('SIGKILL'); } catch (e) { /* уже завершился */ }
       CH_PROC = null;
-      // итоги дня и прогноз на понедельник (один пост в конце расчёта) — один повтор: 13.11 «Итоги дня» не вышли из-за зависаний apim
       if (['evening', 'monday_anom'].includes(k.mode) && !k.x.retry) {
         log('паблик:', k.mode, '— повторный запуск');
         S.chQueue = [Object.assign({}, k.x, { t: Date.now(), retry: true })].concat(S.chQueue || []);
@@ -608,12 +590,7 @@ function channelRun(S) {
   }
   saveState(S);
 }
-// ---------- обновления без перезапуска цепочки: код с GitHub (git) и свежие модели аномалий (артефакт обучения) ----------
-// Каждые HOT_EVERY_MIN минут: git fetch → если в main новые коммиты — fast-forward рабочей копии. Python-задачи (jobs.py,
-// модель аномалий) запускаются заново каждый раз и сразу берут новый код; бот закрытых идей и бот для Пульса сами
-// перезапускаются, увидев новые файлы (channel/hotreload.py). Если изменился код самого бота (newsbot/*.js) — он
-// дожидается текущих задач, сохраняет состояние и продолжает работу на новом коде в том же запуске.
-// Модели: после обучения (workflow «Модель аномалий») их артефакт скачивается сюда же, в ANOM_MODELS, без ожидания нового запуска.
+
 let lastHot = Date.now(), lastModelCheck = 0;
 function git(args) {
   return require('child_process').execFileSync('git', args, { cwd: path.join(HERE, '..'), encoding: 'utf8', timeout: 90e3, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -632,7 +609,6 @@ function hotModels() {
     const have = fs.existsSync(mark) ? fs.readFileSync(mark, 'utf8').trim() : '';
     if (have === String(a.id)) return;
     if (!have && fs.existsSync(path.join(dir, 'meta.json'))) {
-      // модели из кэша запуска: сравниваем время обучения с временем артефакта
       const tr = (JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8')).trained || '').replace(' ', 'T');
       if (tr && new Date(tr + (tr.length <= 16 ? ':00Z' : 'Z')) >= new Date(a.created_at) - 3 * 3600e3) { fs.writeFileSync(mark, String(a.id)); return; }
     }
@@ -661,15 +637,14 @@ async function hotReload(S, t0, LOOP_MIN) {
     try { git(['merge-base', '--is-ancestor', cur, rem]); } catch (e) { log('обновление кода: история разошлась — жду следующего запуска'); return false; }
     files = git(['diff', '--name-only', cur, rem]).split('\n').filter(Boolean);
     try { git(['merge', '--ff-only', '-q', rem]); } catch (e) {
-      // в рабочей копии бот сам меняет некоторые файлы — берём из GitHub только изменённые там файлы и сдвигаем HEAD
       git(['checkout', rem, '--', ...files.filter(f => { try { git(['cat-file', '-e', `${rem}:${f}`]); return true; } catch (_) { return false; } })]);
       git(['reset', '--soft', rem]);
     }
     log('код обновлён с GitHub без перезапуска:', cur.slice(0, 7), '→', rem.slice(0, 7), '|', files.slice(0, 12).join(', ') + (files.length > 12 ? ' …' : ''));
   } catch (e) { log('обновление кода: ошибка', (e.stderr || e.message || '').toString().slice(0, 200)); return false; }
-  if (!files.some(f => /^newsbot\/[^/]+\.(js|json)$/.test(f))) return false;  // Python и модели подхватываются сами
+  if (!files.some(f => /^newsbot\/[^/]+\.(js|json)$/.test(f))) return false;
   const leftMin = LOOP_MIN - (Date.now() - t0) / 60e3;
-  if (leftMin < 4) return false;  // до конца запуска мало — новый код возьмёт следующий запуск
+  if (leftMin < 4) return false;
   log('изменился код бота — продолжаю на новом коде (осталось', leftMin.toFixed(0), 'мин запуска)');
   await channelWait();
   saveState(S);
@@ -678,7 +653,7 @@ async function hotReload(S, t0, LOOP_MIN) {
   process.exit(r.status == null ? 1 : r.status);
 }
 
-async function channelWait() { // перед завершением запуска дождаться поста, который ещё публикуется
+async function channelWait() {
   const t = Date.now();
   while (CH_PROC && Date.now() - t < 20 * 60e3) await sleep(5000);
 }
@@ -701,18 +676,21 @@ async function channelWait() { // перед завершением запуск
   // 2) стратегия: дневные свечи (раз в день) + текущий день из marketdata
   try {
     const data = await dailyCandles(S, today);
-    const live = await todayBars(today);
-    const res = runStrategy(S, data, live, today);
-    const eq = res.r.daily.length ? res.r.daily[res.r.daily.length - 1].equity : CAPITAL;
-    log('позиций', res.r.open.length, 'сделок', res.r.trades.length, 'капитал', Math.round(eq));
-    if (S.firstRun === undefined) { S.firstRun = false; S.open = Object.fromEntries(res.r.open.map(p => [p.t + '@' + p.d0, { t: p.t, d0: p.d0, entry: res.raw(p.t, p.d0, p.entry), qty: p.qty, side: p.side }])); await tg(`🤖 Новостной бот запущен. Виртуальный счёт ${fmt(CAPITAL, 0)} ₽, стратегия «${esc(STRAT.name)}», риск ${fmt(STRAT.riskPct * 100, 1)}% на сделку, стоп 3%. Каналов: ${Object.keys(CHANNELS).length}. Режим рынка: ${REG_RU[res.regime]}.`); }
-    else await tradeMessages(S, res, data);
-    S.equity = Math.round(eq);
-    try { writeSignals(S, res, data, today); } catch (e) { log('signals.json: ошибка', e.message); }
+    if (!data.imoex || data.imoex.length < 20) {
+      log('стратегия: пропуск — нет данных IMOEX (imoex: ' + (data.imoex || []).length + ', sec: ' + Object.keys(data.sec || {}).length + ')');
+    } else {
+      const live = await todayBars(today);
+      const res = runStrategy(S, data, live, today);
+      const eq = res.r.daily.length ? res.r.daily[res.r.daily.length - 1].equity : CAPITAL;
+      log('позиций', res.r.open.length, 'сделок', res.r.trades.length, 'капитал', Math.round(eq));
+      if (S.firstRun === undefined) { S.firstRun = false; S.open = Object.fromEntries(res.r.open.map(p => [p.t + '@' + p.d0, { t: p.t, d0: p.d0, entry: res.raw(p.t, p.d0, p.entry), qty: p.qty, side: p.side }])); await tg(`🤖 Новостной бот запущен. Виртуальный счёт ${fmt(CAPITAL, 0)} ₽, стратегия «${esc(STRAT.name)}», риск ${fmt(STRAT.riskPct * 100, 1)}% на сделку, стоп 3%. Каналов: ${Object.keys(CHANNELS).length}. Режим рынка: ${REG_RU[res.regime]}.`); }
+      else await tradeMessages(S, res, data);
+      S.equity = Math.round(eq);
+      try { writeSignals(S, res, data, today); } catch (e) { log('signals.json: ошибка', e.message); }
+    }
   } catch (e) { log('стратегия: ошибка', e.stack || e.message); }
   saveState(S);
-  // 3) режим «почти реального времени»: запуск по расписанию держится NEWS_LOOP_MIN минут и проверяет каналы каждые NEWS_LOOP_SEC секунд,
-  //    чтобы весомые новости уходили в паблик сразу, а не раз в 5–30 минут (расписание GitHub часто запаздывает)
+  // 3) режим «почти реального времени»
   const LOOP_MIN = +(process.env.NEWS_LOOP_MIN || 0), LOOP_SEC = +(process.env.NEWS_LOOP_SEC || 75);
   const t0 = Date.now();
   let lastAn = 0, lastPulse = 0, lastShake = 0;
@@ -720,7 +698,6 @@ async function channelWait() { // перед завершением запуск
   while (LOOP_MIN && Date.now() - t0 < LOOP_MIN * 60e3) {
     if (!DRY) await hotReload(S, t0, LOOP_MIN);
     channelTick(S);
-    // аномалии цен/объёмов — каждые ~5 минут
     if (process.env.ANOMALY_EVERY_MIN && Date.now() - lastAn >= +process.env.ANOMALY_EVERY_MIN * 60e3) {
       lastAn = Date.now();
       try {
@@ -728,7 +705,6 @@ async function channelWait() { // перед завершением запуск
           { timeout: 240e3, stdio: 'inherit', env: Object.assign({}, process.env, { MODE: 'anomaly', CHANNEL_STATE: path.join(STATE_DIR, 'channel'), NEWS_STATE: STATE_DIR }) });
       } catch (e) { log('аномалии: ошибка', e.message); }
     }
-    // прогноз аномалий на день — один раз утром до открытия (06:00–09:50 МСК, будни)
     const msk = new Date(Date.now() + 3 * 3600e3);
     const mday = msk.toISOString().slice(0, 10), mh = msk.getUTCHours(), mwd = msk.getUTCDay();
     if (mwd >= 1 && mwd <= 5 && mh >= 6 && mh <= 9 && S.anomPreDay !== mday) {
@@ -738,7 +714,6 @@ async function channelWait() { // перед завершением запуск
           { timeout: 600e3, stdio: 'inherit', env: Object.assign({}, process.env, { MODE: 'anom_pre', CHANNEL_STATE: path.join(STATE_DIR, 'channel'), NEWS_STATE: STATE_DIR }) });
       } catch (e) { log('прогноз аномалий: ошибка', e.message); }
     }
-    // вечером — прогноз аномалий на следующий торговый день (нужен ночью для сценариев сделок по новостям)
     if (mwd >= 1 && mwd <= 5 && mh >= 19 && mh <= 22 && S.anomNextDay !== mday) {
       S.anomNextDay = mday;
       try {
@@ -746,9 +721,7 @@ async function channelWait() { // перед завершением запуск
           { timeout: 600e3, stdio: 'inherit', env: Object.assign({}, process.env, { MODE: 'anom_next', CHANNEL_STATE: path.join(STATE_DIR, 'channel'), NEWS_STATE: STATE_DIR }) });
       } catch (e) { log('прогноз на завтра: ошибка', e.message); }
     }
-    // после закрытия вечерней сессии (23:55–01:00 МСК) — пересчёт прогноза на завтра по полной свече дня (как утром и как
-    // в истории модели) и обновление блока прогноза в вечернем посте канала
-    const eve = new Date(), eday = eve.toISOString().slice(0, 10), ewd = eve.getUTCDay(); // МСК − 3 ч = UTC: после полуночи — ещё вчерашний вечер
+    const eve = new Date(), eday = eve.toISOString().slice(0, 10), ewd = eve.getUTCDay();
     const mm = msk.getUTCMinutes();
     if (ewd >= 1 && ewd <= 5 && ((mh === 23 && mm >= 55) || mh === 0) && S.anomFinalDay !== eday) {
       S.anomFinalDay = eday;
@@ -757,7 +730,6 @@ async function channelWait() { // перед завершением запуск
           { timeout: 900e3, stdio: 'inherit', env: Object.assign({}, process.env, { MODE: 'anom_final', CHANNEL_STATE: path.join(STATE_DIR, 'channel'), NEWS_STATE: STATE_DIR }) });
       } catch (e) { log('ночной прогноз на завтра: ошибка', e.message); }
     }
-    // агент «вынос стопов»: все акции Мосбиржи (доступны в Т-Инвестициях), идеи — только по подтверждённым на истории правилам
     if (process.env.SHAKE_EVERY_MIN && Date.now() - lastShake >= +process.env.SHAKE_EVERY_MIN * 60e3) {
       lastShake = Date.now();
       try {
@@ -765,7 +737,6 @@ async function channelWait() { // перед завершением запуск
           { timeout: 300e3, stdio: 'inherit', env: Object.assign({}, process.env, { MODE: 'shakeout_scan', CHANNEL_STATE: path.join(STATE_DIR, 'channel'), NEWS_STATE: STATE_DIR }) });
       } catch (e) { log('вынос стопов: ошибка', e.message.slice(0, 200)); }
     }
-    // Пульс: сделки сильных трейдеров + лента постов для подтверждения новостей
     if (process.env.PULSE_EVERY_MIN && Date.now() - lastPulse >= +process.env.PULSE_EVERY_MIN * 60e3) {
       lastPulse = Date.now();
       try {
