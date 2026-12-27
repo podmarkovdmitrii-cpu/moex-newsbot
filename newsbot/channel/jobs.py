@@ -78,10 +78,14 @@ def liquid_shares(n=30):
     md.sort(key=lambda r: -(r["VALTODAY"] or 0))
     return md[:n]
 
-def fetch_trades(secid, market, last=None, max_pages=150):
+def fetch_trades(secid, market, last=None, max_pages=150, deadline=60):
     """Сделки дня по бумаге с признаком агрессора (B — покупка по рынку, S — продажа). Инкрементально от номера last."""
     out, start = [], 0
+    t_end = time.time() + deadline
     for _ in range(max_pages):
+        if time.time() > t_end:
+            log(f"сделки {secid}: превышено {deadline} с — обрываю")
+            break
         p = {"iss.only": "trades", "trades.columns": "TRADENO,TRADETIME,PRICE,VALUE,BUYSELL,BOARDID", "limit": 5000}
         if last:
             p.update(tradeno=last, next_trade=1)
@@ -125,13 +129,14 @@ def turnover_avg(tickers, days=20):
         day = d - dt.timedelta(days=k)
         if day.weekday() < 5 and day.isoformat() not in cache:
             need.append(day.isoformat())
-    for ds in need[:8]:
-        rows, start = [], 0
+    for ds in need[:4]:
+        rows, start, pages = [], 0, 0
         try:
             while True:
                 part = table(iss("history/engines/stock/markets/shares/boards/TQBR/securities.json", date=ds, start=start, **{"iss.only": "history", "history.columns": "SECID,VALUE"}), "history")
                 rows += part
-                if len(part) < 100:
+                pages += 1
+                if len(part) < 100 or pages >= 20:
                     break
                 start += len(part)
         except Exception as e:  # noqa: BLE001
@@ -150,10 +155,13 @@ def turnover_avg(tickers, days=20):
     return out
 
 
-def fetch_fut_trades(secid, last=None, max_pages=150):
+def fetch_fut_trades(secid, last=None, max_pages=150, deadline=60):
     out, start = [], 0
+    t_end = time.time() + deadline
     for _ in range(max_pages):
-        p = {"iss.only": "trades", "trades.columns": "TRADENO,TRADETIME,PRICE,QUANTITY,BUYSELL", "limit": 5000}
+        if time.time() > t_end:
+            log(f"фьючерсы {secid}: превышено {deadline} с — обрываю")
+            break
         if last:
             p.update(tradeno=last, next_trade=1)
         else:
