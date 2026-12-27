@@ -63,7 +63,6 @@ def pc(x, d=1, sign=True):
 
 
 def plural(n, one, few, many):
-    """plural(21, 'сделка', 'сделки', 'сделок') → 'сделка'."""
     n = abs(int(n))
     if 11 <= n % 100 <= 14:
         return many
@@ -85,8 +84,6 @@ _RU_CTX = None
 
 
 def ru_ctx():
-    """Сайты Т-Банка подписаны сертификатом НУЦ Минцифры (Russian Trusted Root CA), которого нет в стандартном наборе.
-    Сертификаты скачиваются в workflow с gu-st.ru (Госуслуги) в файл RU_CA; проверка подлинности остаётся включённой."""
     global _RU_CTX
     if _RU_CTX is None:
         import ssl
@@ -104,7 +101,7 @@ def ru_ctx():
 
 def http_get(url, timeout=15, tries=2, headers=None):
     last = None
-    ctx = ru_ctx() if "tbank.ru" in url or "tinkoff.ru" in url or "moex.com" in url else None   # iss.moex.com тоже: цепочка с НУЦ Минцифры
+    ctx = ru_ctx() if "tbank.ru" in url or "tinkoff.ru" in url or "moex.com" in url else None
     for k in range(tries):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "ru,en;q=0.8", **(headers or {})})
@@ -118,7 +115,7 @@ def http_get(url, timeout=15, tries=2, headers=None):
 
 APIM = "https://apim.moex.com/iss/"
 _APIM = {"fail": 0, "until": 0.0, "said": False}
-_APIM_OFF = os.path.join(os.environ.get("RUNNER_TEMP") or "/tmp", "apim_off_until")  # пауза общая для всех процессов постов
+_APIM_OFF = os.path.join(os.environ.get("RUNNER_TEMP") or "/tmp", "apim_off_until")
 
 
 def _apim_until():
@@ -126,15 +123,13 @@ def _apim_until():
         return max(_APIM["until"], float(open(_APIM_OFF).read().strip() or 0))
     except Exception:  # noqa: BLE001
         return _APIM["until"]
-APIM_TIMEOUT = float(os.environ.get("APIM_TIMEOUT", "8"))   # apim иногда «висит» (13.11 после 19:10 МСК — по 30–60 с на запрос)
-APIM_SLOW = 6.0                                             # ответ дольше — считаем сбоем: бесплатный ISS отвечает за 1–2 с
+
+
+APIM_TIMEOUT = float(os.environ.get("APIM_TIMEOUT", "8"))
+APIM_SLOW = 6.0
 
 
 def iss(path, **params):
-    """ISS Мосбиржи. С подпиской ALGOPACK (ALGOPACK_TOKEN) торговые данные engines/… берутся через apim.moex.com — в реальном
-    времени (бесплатный iss.moex.com отдаёт их с задержкой 15 минут, проверено 13.11.2026). Один запрос к apim ждём не дольше
-    8 с; ошибка или медленный ответ — сразу бесплатный ISS; после 3 таких подряд apim не трогаем 15 минут (13.11 зависания apim
-    растянули «Итоги дня» больше чем на 20 минут, и пост не вышел)."""
     params.setdefault("iss.meta", "off")
     q = "?" + urllib.parse.urlencode(params) if params else ""
     tok = (os.environ.get("ALGOPACK_TOKEN") or "").strip()
@@ -162,7 +157,7 @@ def iss(path, **params):
                 pass
             log("ISS реального времени (ALGOPACK) " + ("отвечает медленно" if js is not None else "недоступен")
                 + " — 15 минут беру бесплатный ISS с задержкой" + (": " + str(err)[:120] if err else ""))
-        if js is not None:  # медленный, но ответ есть — используем
+        if js is not None:
             return js
     try:
         return json.loads(http_get(ISS + path + q).decode("utf-8"))
@@ -183,7 +178,7 @@ def candles(path, days=420, interval=24):
     while True:
         part = table(iss(path, interval=interval, **{"from": frm, "start": start}), "candles")
         if part and rows and part[0].get("begin") <= rows[-1].get("begin"):
-            break  # ISS вернул ту же страницу — защита от бесконечной подкачки
+            break
         rows += part
         pages += 1
         if len(part) < 500 or pages >= 400:
@@ -218,9 +213,6 @@ _ACTIVE = {}
 
 
 def active_shares(max_age_days=10):
-    """Акции, которые сейчас реально торгуются на TQBR: статус торгов «A» и последние торги не старше max_age_days.
-    Отсекает делистингованные/приостановленные бумаги (например, PIKK после 20.10.2026), у которых в кэше остались старые свечи.
-    None — список получить не удалось (тогда фильтр не применяется)."""
     if DEMO:
         return None
     if _ACTIVE.get("t", 0) > time.time() - 6 * 3600:
@@ -249,7 +241,6 @@ def index_candles(t, days=420):
 # Таймфреймы 1д / 4ч / 1ч и сырьевые фьючерсы FORTS
 # ---------------------------------------------------------------------------------------------
 TF_RU = {"1d": "1 день", "4h": "4 часа", "1h": "1 час"}
-# базовый актив → (название, единица цены, связанные акции)
 FUT = {
     "BR": ("Нефть Brent", "$/барр.", ["LKOH", "ROSN", "TATN", "SNGS", "SIBN", "BANEP"]),
     "NG": ("Газ Henry Hub", "$/MMBtu", ["NVTK", "GAZP"]),
@@ -266,7 +257,6 @@ FUT = {
     "SUGAR": ("Сахар", "₽/т", ["RAGR"]),
     "COCOA": ("Какао", "$/т", []),
     "COFFEE": ("Кофе", "$/фунт", []),
-    # валютные пары (фьючерсы срочного рынка Мосбиржи); для акций: рост курса — плюс экспортёрам
     "Si": ("Доллар/рубль", "₽ за $1000", ["LKOH", "ROSN", "NVTK", "GMKN", "PLZL", "PHOR", "CHMF"]),
     "CNY": ("Юань/рубль", "₽ за ¥1", ["LKOH", "ROSN", "NVTK", "GMKN", "PLZL", "PHOR", "CHMF"]),
     "Eu": ("Евро/рубль", "₽ за €1000", ["LKOH", "NVTK", "PHOR", "CHMF"]),
@@ -277,7 +267,6 @@ FX = ("Si", "CNY", "Eu", "ED", "UCNY")
 
 
 def fut_fronts(assets=None):
-    """Ближайший ликвидный контракт по каждому сырьевому активу: максимум оборота, но не за 3 дня до экспирации."""
     assets = assets or list(FUT)
     if DEMO:
         return {a: dict(secid=a + "Z6", asset=a, name=FUT[a][0], unit=FUT[a][1], last=100.0, chg=0.01, val=1e9, step=1.0, minstep=1.0, exp="2026-12-18") for a in assets[:5]}
@@ -308,7 +297,6 @@ MCODE = "FGHJKMNQUVXZ"
 
 
 def fut_continuous(asset, days=400):
-    """Непрерывный ряд по ближайшим контрактам (склейка на экспирации с обратной корректировкой цен)."""
     if DEMO:
         return demo_bars(asset, days)
     pre, per = FUT_CODE[asset]
@@ -339,7 +327,6 @@ def fut_continuous(asset, days=400):
         last_t = out[-1]["t"]
         nxt = [b for b in B if b["t"] > last_t]
         same = {b["t"]: b for b in B}
-        # день склейки: последний общий день — по нему корректируем прошлую историю
         common_t = [b["t"] for b in out if b["t"] in same]
         if common_t:
             ct = common_t[-1]
@@ -359,7 +346,6 @@ def fut_candles(secid, days=180, interval=24):
 
 
 def agg_bars(B, hours=4):
-    """Часовые свечи → 4-часовые (по календарным блокам 0–4, 4–8 … часов)."""
     out = []
     for b in B:
         key = b["t"][:11] + f"{int(b['t'][11:13]) // hours * hours:02d}:00"
@@ -372,7 +358,6 @@ def agg_bars(B, hours=4):
 
 
 def tf_bars(t, tf="1d", kind=None):
-    """Свечи бумаги/индекса/фьючерса на таймфрейме 1d (≈180 дней), 4h (≈45 дней), 1h (≈8 торговых дней)."""
     kind = kind or ("index" if t in ("IMOEX", "RGBI", "RTSI") or t.startswith("MOEX") else "share")
     if DEMO:
         return demo_bars(t, 180)
@@ -411,7 +396,6 @@ _HIST = {}
 
 
 def demo_bars(t, days):
-    """Для проверки без сети: свечи из файла исследования (до 16.10.2026) или случайное блуждание."""
     p = os.environ.get("DEMO_HIST", "/home/claude/research/data/hist.json")
     if not _HIST and os.path.exists(p):
         _HIST.update(json.load(open(p)))
@@ -463,8 +447,21 @@ def load_json(name, default, base=None):
 
 def save_json(name, obj):
     os.makedirs(STATE, exist_ok=True)
-    with open(os.path.join(STATE, name), "w", encoding="utf-8") as f:
+    path = os.path.join(STATE, name)
+    tmp = path + f".tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(obj, f, ensure_ascii=False, default=str)
+        try:
+            f.flush()
+            os.fsync(f.fileno())
+        except OSError:
+            pass
+    for _ in range(3):
+        try:
+            os.replace(tmp, path)
+            break
+        except FileNotFoundError:
+            time.sleep(0.2)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -491,7 +488,6 @@ def vk_text(s):
     return html.unescape(s)
 
 
-# Рубрики канала: хэштег в первой строке поста (как у крупных лент) — по заголовку
 RUBRICS = [(r"Покупатели vs продавцы", "потоки"), (r"Потоки в ОФЗ", "ОФЗ"), (r"^☀️|Сырьё и валюта: план|План дня|Трейдер: план|Подготовка", "план_дня"),
            (r"Итоги дня", "итоги_дня"), (r"Аномалия|аномали|Индекс МосБиржи", "аномалия"), (r"Обзор дня:", "разбор"),
            (r"Базовые активы|Торги выходного дня|Итоги недели", "неделя"), (r"Календарь недели", "календарь_недели"),
@@ -504,7 +500,6 @@ def add_rubric(text):
         return text
     for pat, tag in RUBRICS:
         if re.search(pat, re.sub(r"<[^>]+>", "", head)):
-            # тот же хэштег ниже в тексте убираем, чтобы не дублировать
             rest = re.sub(r"(^|[ \n])#" + re.escape(tag) + r"(?=[\s]|$)", r"\1", rest)
             if tag == "аномалия":
                 rest = re.sub(r"(^|\n)#прогноз_аномалий(?=[\s]|$)", r"\1", rest)
@@ -515,8 +510,6 @@ def add_rubric(text):
 
 
 class Publisher:
-    """Telegram (TG_PUBLIC_CHAT) и ВК (VK_GROUP_TOKEN + VK_GROUP_ID; фото — с VK_USER_TOKEN). Без настроек — пишет в out/."""
-
     def __init__(self):
         self.tg_token = os.environ.get("TG_PUBLIC_TOKEN") or os.environ.get("TG_TOKEN", "")
         self.tg_chat = os.environ.get("TG_PUBLIC_CHAT", "")
@@ -544,20 +537,31 @@ class Publisher:
             req = urllib.request.Request(url, data=body.getvalue(), headers={"Content-Type": f"multipart/form-data; boundary={bnd}"})
         else:
             req = urllib.request.Request(url, data=json.dumps(data or {}).encode(), headers={"Content-Type": "application/json"})
-        for _ in range(4):
+        last_err = None
+        for attempt in range(4):
+            res = None
             try:
-                with urllib.request.urlopen(req, timeout=90) as r:
+                with urllib.request.urlopen(req, timeout=30) as r:
                     res = json.loads(r.read().decode())
             except urllib.error.HTTPError as e:
-                res = json.loads(e.read().decode() or "{}")
-            if res.get("ok"):
+                try:
+                    res = json.loads(e.read().decode() or "{}")
+                except Exception:  # noqa: BLE001
+                    res = {"description": f"HTTP {e.code}", "error_code": e.code}
+            except (urllib.error.URLError, TimeoutError, ConnectionResetError, OSError) as e:
+                last_err = e
+                if attempt < 3:
+                    time.sleep(2 ** attempt)
+                    continue
+                raise RuntimeError(f"Telegram {method}: сеть {e}")
+            if res and res.get("ok"):
                 time.sleep(1.2)
                 return res["result"]
-            ra = (res.get("parameters") or {}).get("retry_after")
+            ra = ((res or {}).get("parameters") or {}).get("retry_after")
             if ra:
                 time.sleep(ra + 1)
                 continue
-            raise RuntimeError(f"Telegram {method}: {res.get('description')}")
+            raise RuntimeError(f"Telegram {method}: {res.get('description') if res else last_err}")
         raise RuntimeError(f"Telegram {method}: слишком много повторов")
 
     def tg_link(self, msg):
@@ -571,19 +575,15 @@ class Publisher:
 
     def post(self, text, photos=None, document=None, vk_text_override=None, ai_lead=True, live=None):
         try:
-            text = add_rubric(text)  # хэштег рубрики — в первую строку
+            text = add_rubric(text)
         except Exception as e:  # noqa: BLE001
             log("рубрика не добавлена:", e)
         try:
             import names
-            text = names.annotate(text)  # «$SBER» → «$SBER (Сбербанк)»
+            text = names.annotate(text)
             photos = [(p_, names.annotate(c_)) for p_, c_ in (photos or [])] if photos else photos
         except Exception as e:  # noqa: BLE001
             log("названия компаний не добавлены:", e)
-        """text — HTML; photos — [(path, подпись)]; document — (path, подпись). Возвращает ссылку на пост в Telegram.
-        live — ключ «живого» поста: первый вызов за день публикует пост, следующие в тот же день редактируют его
-        (картинка и подпись — editMessageMedia, продолжение — editMessageText), новых постов в ленте не появляется.
-        self.sent — отправленные сообщения [{id, kind: caption|text, html}] (чтобы потом точечно отредактировать блок)."""
         self.sent = []
         if ai_lead:
             try:
@@ -593,7 +593,6 @@ class Publisher:
                 save_json("ai.json", st)
             except Exception as e:  # noqa: BLE001
                 log("ИИ-вступление пропущено:", e)
-        # агент-ревизор: ошибки вывода в готовом посте (несуществующие тикеры, пустые данные, сигнал против своей цели)
         try:
             import postcheck
             text, _fixes, fatal = postcheck.audit(text)
@@ -615,8 +614,6 @@ class Publisher:
             print("----- ПОСТ (без отправки) -----\n" + re.sub(r"<[^>]+>", "", text) + "\n" + "\n".join(f"[фото] {os.path.basename(p)}" for p, _ in photos) + (f"\n[документ] {os.path.basename(document[0])}" if document else ""), flush=True)
             return None
         if live and self.tg_chat:
-            # сбой сети при обновлении (обрыв соединения с Telegram) — повторяем; если пост за день уже есть, новый НЕ публикуем
-            # (раньше при обрыве выходил второй пост с картинкой и «продолжением» — в ленте получалось три сообщения)
             err = None
             for k in range(3):
                 try:
@@ -632,7 +629,6 @@ class Publisher:
         link = None
         photo_link = None
         if self.tg_chat and len(photos) == 1 and not document:
-            # одна картинка: картинка с подписью (до 1024 знаков), остаток — следующим сообщением
             try:
                 blocks, cap, k = text.split("\n\n"), "", 0
                 disc = blocks.pop() if blocks and DISCLAIMER in blocks[-1] else ""
@@ -645,7 +641,6 @@ class Publisher:
                 else:
                     k = len(blocks)
                 if not cap and blocks:
-                    # первый блок длиннее подписи — режем его по строкам (не внутри цитаты), остаток уйдёт продолжением
                     lines, acc = blocks[0].split("\n"), []
                     for ln in lines:
                         nx = "\n".join(acc + [ln])
@@ -665,7 +660,6 @@ class Publisher:
                 rest = "\n\n".join(blocks[k:]) if cap else text
                 if rest.strip() and cap and disc:
                     rest += "\n\n" + disc
-                # продолжение — ответом на пост с картинкой (видно, к чему оно относится)
                 for j, part in enumerate(split_text(rest, 3980) if rest.strip() else []):
                     body = ("↑ <b>Продолжение</b>\n" if j == 0 and cap else "") + part
                     m = self._tg("sendMessage", {"chat_id": self.tg_chat, "text": body, "parse_mode": "HTML",
@@ -708,9 +702,8 @@ class Publisher:
                 log("ВК: ошибка", e)
         return link
 
-    # ---- «живые» посты: один пост в день, обновляется ----
+    # ---- «живые» посты ----
     def _caption_split(self, text):
-        """Подпись к картинке (до ~1010 знаков, по абзацам) и остаток текста."""
         blocks = text.split("\n\n")
         disc = blocks.pop() if blocks and DISCLAIMER in blocks[-1] else ""
         room = 1010 - len(re.sub(r"<[^>]+>", "", disc))
@@ -754,7 +747,7 @@ class Publisher:
         rec = st.get(key) if (st.get(key) or {}).get("date") == today else None
         photo = photos[0] if photos else None
         cap, rest = self._caption_split(text) if photo else ("", text)
-        if photo and not cap:  # первый абзац длиннее подписи — подпись из заголовка, всё остальное продолжением
+        if photo and not cap:
             cap, rest = photo[1][:1000], text
         ok = bool(rec)
         if rec and photo and rec.get("photo"):
@@ -767,7 +760,7 @@ class Publisher:
                                                 "parse_mode": "HTML", "disable_web_page_preview": True})
             rest = ""
         elif rec:
-            ok = False  # было с картинкой, стало без (или наоборот) — публикуем заново
+            ok = False
         if ok and photo and rest.strip():
             body = "↑ <b>Продолжение</b>\n" + self._fit(rest, 3970)
             if rec.get("text"):
@@ -784,7 +777,6 @@ class Publisher:
             save_json("live_posts.json", st)
             log(f"живой пост «{key}» обновлён ({rec['n']}-я версия за день)")
             return rec.get("link")
-        # первый пост за день (или прежний удалён) — публикуем и запоминаем сообщения
         rec = {"date": today, "n": 1}
         if photo:
             with open(photo[0], "rb") as f:
@@ -807,8 +799,18 @@ class Publisher:
         params.update(access_token=token, v="5.199")
         data = urllib.parse.urlencode(params).encode()
         req = urllib.request.Request("https://api.vk.com/method/" + method, data=data)
-        with urllib.request.urlopen(req, timeout=60) as r:
-            js = json.loads(r.read().decode())
+        js = None
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    js = json.loads(r.read().decode())
+                break
+            except (urllib.error.URLError, TimeoutError, ConnectionResetError, OSError) as e:
+                if attempt == 2:
+                    raise RuntimeError(f"VK {method}: сеть {e}")
+                time.sleep(2 ** attempt)
+        if js is None:
+            raise RuntimeError(f"VK {method}: нет ответа")
         if "error" in js:
             raise RuntimeError(f"VK {method}: {js['error'].get('error_code')} {js['error'].get('error_msg')}")
         time.sleep(0.4)
@@ -821,7 +823,7 @@ class Publisher:
             content = f.read()
         body = f"--{bnd}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"{os.path.basename(path)}\"\r\nContent-Type: image/png\r\n\r\n".encode() + content + f"\r\n--{bnd}--\r\n".encode()
         req = urllib.request.Request(srv["upload_url"], data=body, headers={"Content-Type": f"multipart/form-data; boundary={bnd}"})
-        with urllib.request.urlopen(req, timeout=90) as r:
+        with urllib.request.urlopen(req, timeout=60) as r:
             up = json.loads(r.read().decode())
         saved = self._vk("photos.saveWallPhoto", token, group_id=self.vk_group, server=up["server"], photo=up["photo"], hash=up["hash"])[0]
         return f"photo{saved['owner_id']}_{saved['id']}"
@@ -829,7 +831,6 @@ class Publisher:
     def vk_post(self, text, photos, tg_link, photo_link=None):
         msg = vk_text(text)
         att, att_tok = [], None
-        # картинки: сначала ключом сообщества, при отказе ВК — ключом администратора
         for tok in [t for t in (self.vk_token, self.vk_user) if t] if photos else []:
             try:
                 att = [self.vk_photo(p, tok) for p, _ in photos[:10]]
@@ -840,13 +841,10 @@ class Publisher:
                 att = []
         params = dict(owner_id="-" + self.vk_group, from_group=1)
         if photos and not att and (photo_link or tg_link):
-            # ключом сообщества фото на стену не загрузить — даём ссылку на пост с картинкой в Telegram
-            # (вложение-ссылку ВК отклоняет: не может забрать картинку с t.me, ошибка link_photo_sizing_rule)
             msg += f"\n\nГрафики: {photo_link or tg_link}"
         params["message"] = msg[:15500]
         if att:
             params["attachments"] = ",".join(att)
-        # ключ сообщества может не иметь доступа к wall.post — тогда пробуем ключ пользователя-администратора
         first = att_tok or self.vk_token or self.vk_user
         try:
             self._vk("wall.post", first, **params)
@@ -859,7 +857,7 @@ class Publisher:
 
 
 # ---------------------------------------------------------------------------------------------
-# Графики (тёмная тема как у торговых терминалов)
+# Графики
 # ---------------------------------------------------------------------------------------------
 def style(ax):
     ax.set_facecolor(BG)
@@ -870,7 +868,6 @@ def style(ax):
 
 
 def candle_chart(bars, path, title, lines=None, emas=((20, BLUE, "EMA 20"), (100, ORANGE, "EMA 100")), note=None, n=110, zone=None, mark=None, dec=2):
-    """lines: [(цена, цвет, подпись, стиль)]; zone: (низ, верх, цвет); mark: 'СИГНАЛ'/'ЖДЁМ'."""
     if not bars:
         return None
     closes = [b["c"] for b in bars]
@@ -925,7 +922,6 @@ def candle_chart(bars, path, title, lines=None, emas=((20, BLUE, "EMA 20"), (100
 
 
 def hbars(rows, path, title, xlabel="", fmt_v=lambda v: pc(v, 0), height=None):
-    """rows: [(подпись, значение, цвет или None)]."""
     if not rows:
         return None
     fig, ax = plt.subplots(figsize=(10, height or max(3.6, 0.5 * len(rows) + 1.4)), dpi=110, facecolor=BG)
